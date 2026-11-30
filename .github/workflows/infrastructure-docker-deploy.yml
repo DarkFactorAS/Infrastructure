@@ -74,6 +74,7 @@ jobs:
           exit 1
         fi
         
+    - name: Verify required environment variables are
       env:
         PROJECT_NAME: ${{ inputs.project_name }}
         DEPLOY_ENVIRONMENT: ${{ inputs.environment }}
