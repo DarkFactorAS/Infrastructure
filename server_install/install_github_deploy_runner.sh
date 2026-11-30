@@ -15,8 +15,16 @@
 #   # Remove the runner again:
 #   sudo GITHUB_PAT=ghp_xxx ./setup-github-runner.sh --url https://github.com/OWNER/REPO --uninstall
 #
+#   # With settings in a .env file (see .env.template):
+#   sudo ./setup-github-runner.sh                      # reads .env next to the script
+#   sudo ./setup-github-runner.sh --env-file /path/to/runner.env
+#
+# Settings are taken in this order (first wins):
+#   command-line options > environment variables > .env file > built-in defaults
+#
 # Options:
-#   --url URL           Repository or organization URL (required)
+#   --env-file FILE     Read settings from FILE    (default: .env next to the script, if present)
+#   --url URL          Repository or organization URL (required)
 #   --token TOKEN       Registration token (or set GITHUB_PAT instead)
 #   --name NAME         Runner name                (default: hostname)
 #   --labels LIST       Extra comma-separated labels (default: none)
@@ -31,20 +39,6 @@
 #
 set -euo pipefail
 
-# ---------- defaults ----------
-GH_URL="${GITHUB_URL:-}"
-REG_TOKEN=""
-RUNNER_NAME="$(hostname)"
-RUNNER_LABELS="${GITHUB_LABELS:-}"
-RUNNER_GROUP="Default"
-RUNNER_USER="github-runner"
-RUNNER_DIR="/opt/actions-runner"
-RUNNER_VERSION="latest"
-EPHEMERAL=false
-INSTALL_DOCKER=false
-UNINSTALL=false
-GITHUB_PAT="${GITHUB_PAT:-}"
-
 # ---------- helpers ----------
 log()  { printf '\033[1;32m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33mWARN:\033[0m %s\n' "$*" >&2; }
@@ -53,10 +47,78 @@ usage() { sed -n '2,/^set -euo/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; exit 0
 
 as_runner() { sudo -u "$RUNNER_USER" -H bash -c "cd '$RUNNER_DIR' && $*"; }
 
+is_true() { [[ "${1,,}" =~ ^(1|true|yes|on)$ ]]; }
+
+# ---------- .env file ----------
+# Variables this script accepts from the environment or a .env file.
+ENV_VARS=(RUNNER_URL RUNNER_TOKEN GITHUB_PAT RUNNER_NAME RUNNER_LABELS RUNNER_GROUP
+          RUNNER_USER RUNNER_DIR RUNNER_VERSION RUNNER_EPHEMERAL RUNNER_INSTALL_DOCKER)
+
+# Parse KEY=VALUE lines without executing the file (it is read as root).
+# Only known keys are used, and a variable already set in the environment wins.
+load_env_file() {
+  local file="$1" line key val
+  [[ -r "$file" ]] || die "Cannot read env file: $file"
+  log "Loading settings from $file"
+  if [[ "$(stat -c '%a' "$file")" =~ [1-7]$ ]]; then
+    warn "$file is readable by other users; it may hold secrets. Consider: chmod 600 $file"
+  fi
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line="${line%$'\r'}"                                  # tolerate CRLF line endings
+    [[ "$line" =~ ^[[:space:]]*(#|$) ]] && continue       # skip comments / blank lines
+    line="${line#"${line%%[![:space:]]*}"}"               # trim leading whitespace
+    line="${line#export }"
+    [[ "$line" == *=* ]] || { warn "Ignoring malformed line in $file: $line"; continue; }
+    key="${line%%=*}"; key="${key%"${key##*[![:space:]]}"}"
+    val="${line#*=}";  val="${val#"${val%%[![:space:]]*}"}"
+    if [[ "$val" =~ ^\"(.*)\"[[:space:]]*$ || "$val" =~ ^\'(.*)\'[[:space:]]*$ ]]; then
+      val="${BASH_REMATCH[1]}"                            # quoted value: keep as-is
+    else
+      val="${val%%[[:space:]]#*}"                         # unquoted: strip inline comment
+      val="${val%"${val##*[![:space:]]}"}"
+    fi
+    if [[ " ${ENV_VARS[*]} " != *" $key "* ]]; then
+      warn "Ignoring unknown variable in $file: $key"
+      continue
+    fi
+    [[ -n "${!key:-}" ]] || printf -v "$key" '%s' "$val"
+  done < "$file"
+}
+
+# Find --env-file before the main option parsing, so command-line options still win.
+ENV_FILE=""
+args=("$@")
+for ((i = 0; i < ${#args[@]}; i++)); do
+  if [[ "${args[i]}" == "--env-file" ]]; then
+    ENV_FILE="${args[i+1]:-}"; [[ -n "$ENV_FILE" ]] || die "--env-file needs a path"
+  fi
+done
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [[ -n "$ENV_FILE" ]]; then
+  load_env_file "$ENV_FILE"
+elif [[ -f "$SCRIPT_DIR/.env" ]]; then
+  load_env_file "$SCRIPT_DIR/.env"
+fi
+
+# ---------- defaults ----------
+GH_URL="${RUNNER_URL:-}"
+REG_TOKEN="${RUNNER_TOKEN:-}"
+GITHUB_PAT="${GITHUB_PAT:-}"
+RUNNER_NAME="${RUNNER_NAME:-$(hostname)}"
+RUNNER_LABELS="${RUNNER_LABELS:-}"
+RUNNER_GROUP="${RUNNER_GROUP:-Default}"
+RUNNER_USER="${RUNNER_USER:-github-runner}"
+RUNNER_DIR="${RUNNER_DIR:-/opt/actions-runner}"
+RUNNER_VERSION="${RUNNER_VERSION:-latest}"; RUNNER_VERSION="${RUNNER_VERSION#v}"
+EPHEMERAL=false;      is_true "${RUNNER_EPHEMERAL:-false}"      && EPHEMERAL=true
+INSTALL_DOCKER=false; is_true "${RUNNER_INSTALL_DOCKER:-false}" && INSTALL_DOCKER=true
+UNINSTALL=false
+
 # ---------- parse args ----------
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --url)       GH_URL="${2:?}"; shift 2 ;;
+    --env-file)  shift 2 ;;   # already handled above
+    --url)      GH_URL="${2:?}"; shift 2 ;;
     --token)     REG_TOKEN="${2:?}"; shift 2 ;;
     --name)      RUNNER_NAME="${2:?}"; shift 2 ;;
     --labels)    RUNNER_LABELS="${2:?}"; shift 2 ;;
@@ -74,7 +136,7 @@ done
 
 # ---------- sanity checks ----------
 [[ $EUID -eq 0 ]] || die "Run this script as root (sudo)."
-[[ -n "$GH_URL" ]] || die "--url is required."
+[[ -n "$GH_URL" ]] || die "No runner URL: pass --url or set RUNNER_URL in .env."
 GH_URL="${GH_URL%/}"
 
 if [[ -r /etc/os-release ]]; then
