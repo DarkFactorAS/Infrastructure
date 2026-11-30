@@ -21,6 +21,9 @@ on:
       project_name:
         required: true
         type: string
+      run_environment:
+        required: true
+        type: string
 
 jobs:
   deploy:
@@ -35,7 +38,7 @@ jobs:
       EXTERNAL_PORT: ${{ secrets.DATABASE_PORT }}
 
     # To be able to deploy on the local server
-    runs-on: self-hosted
+    runs-on: self-hosted-${{ inputs.environment }}
 
     environment: ${{ inputs.environment }}
 
