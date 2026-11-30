@@ -21,9 +21,6 @@ on:
       project_name:
         required: true
         type: string
-      run_environment:
-        required: true
-        type: string
 
 jobs:
   deploy:
