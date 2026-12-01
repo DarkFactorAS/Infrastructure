@@ -63,7 +63,8 @@ jobs:
     # Timeout for the job
     timeout-minutes: 5
 
-    runs-on: self-hosted
+    # To be able to deploy on the local server
+    runs-on: self-hosted-${{ inputs.environment }}
 
     env:
       ASPNETCORE_ENVIRONMENT: ${{ inputs.environment }}
