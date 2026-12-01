@@ -74,6 +74,8 @@ jobs:
           exit 1
         fi
         
+    - name: Verify required environment variables are
+      id: convert_to_lowercase
       env:
         PROJECT_NAME: ${{ inputs.project_name }}
         DEPLOY_ENVIRONMENT: ${{ inputs.environment }}
