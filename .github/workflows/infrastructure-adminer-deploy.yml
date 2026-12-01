@@ -18,6 +18,9 @@ on:
         required: false
         default: "adminer"
         type: string
+      adminer_default_server:
+        required: true
+        type: string
 
 jobs:
   deploy:
@@ -30,6 +33,7 @@ jobs:
       TIMESTAMP: ${{ github.sha }}
       INTERNAL_PORT: 8080
       EXTERNAL_PORT: ${{ vars.ADMINER_PORT }}
+      ADMINER_DEFAULT_SERVER: ${{ inputs.adminer_default_server }}
 
     # To be able to deploy on the local server
     runs-on: self-hosted-${{ inputs.environment }}
@@ -55,8 +59,9 @@ jobs:
 
     - name: Run Docker container
       run:
-        docker run -p ${{ env.EXTERNAL_PORT }}:${{ env.INTERNAL_PORT }} 
-        --name ${{ steps.convert_to_lowercase.outputs.DOCKER_NAME }}-${{ inputs.environment }} 
-        --restart unless-stopped
-        --detach 
+        docker run -p ${{ env.EXTERNAL_PORT }}:${{ env.INTERNAL_PORT }} \
+        --name ${{ steps.convert_to_lowercase.outputs.DOCKER_NAME }}-${{ inputs.environment }} \
+        -e ADMINER_DEFAULT_SERVER=${{ env.ADMINER_DEFAULT_SERVER }} \
+        --restart unless-stopped \
+        --detach \
         adminer:latest
