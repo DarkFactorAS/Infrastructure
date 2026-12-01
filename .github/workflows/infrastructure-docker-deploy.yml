@@ -56,7 +56,7 @@ jobs:
       packages: read
 
     # To be able to deploy on the local server
-    runs-on: self-hosted
+    runs-on: self-hosted-${{ inputs.environment }}
 
     environment: ${{ inputs.environment }}
 
