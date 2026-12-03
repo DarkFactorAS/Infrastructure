@@ -68,7 +68,7 @@ jobs:
 
     env:
       ASPNETCORE_ENVIRONMENT: ${{ inputs.environment }}
-      CONFIG_PATH: ${{ inputs.config_path }}
+      CONFIG_PATH: ${{ vars.CONFIG_SERVER_PATH }}/${{ inputs.config_path }}
       CONFIG_SETTINGS: ${{ inputs.config_settings }}
       CONFIG_ENCRYPTIONKEY: ${{ secrets.CONFIG_ENCRYPTIONKEY }}
       CONFIG_TEMPLATE_PATH: ${{ inputs.config_template_path }}
