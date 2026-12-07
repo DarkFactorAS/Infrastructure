@@ -34,6 +34,10 @@ on:
       image_name:
         required: true
         type: string
+      restart_automatically:
+        required: false
+        default: true
+        type: boolean
 
 jobs:
   deploy:
@@ -119,5 +123,5 @@ jobs:
           --detach \
           --publish ${{ env.EXTERNAL_PORT }}:${{ env.INTERNAL_PORT }} \
           --name ${{ steps.convert_to_lowercase.outputs.DOCKER_NAME }} \
-          --restart unless-stopped \
+          --restart=${{ inputs.restart_automatically && 'unless-stopped' || 'no' }} \
           ${{ inputs.image_name }}
