@@ -247,7 +247,7 @@ if [[ -n "$EXPECTED_SHA" ]]; then
     || die "Checksum mismatch for $TARBALL"
   log "Checksum verified"
 else
-  warn "Could not find published checksum; skipping verification."
+  die "Could not find published checksum; refusing to install."
 fi
 
 tar -xzf "$TMP_DIR/$TARBALL" -C "$RUNNER_DIR"
