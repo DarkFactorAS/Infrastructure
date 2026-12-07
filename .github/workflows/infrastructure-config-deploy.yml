@@ -136,7 +136,7 @@ jobs:
 
         template = os.environ.get("CONFIG_TEMPLATE", "").strip()
         if not template:
-            print("CONFIG_TEMPLATE is empty. Set repository/environment variable 'CONFIG_TEMPLATE'.", file=sys.stderr)
+            print("CONFIG_TEMPLATE is empty. Check CONFIG_SOURCE_PATH and the environment-specific template file.", file=sys.stderr)
             sys.exit(1)
 
         config_settings = os.environ.get("CONFIG_SETTINGS", "")
