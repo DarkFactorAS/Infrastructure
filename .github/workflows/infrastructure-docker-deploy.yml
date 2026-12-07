@@ -29,7 +29,7 @@ on:
         type: string
       config_path:
         required: false
-        default: "~/www-config"
+        default: "www-config"
         type: string
       image_name:
         required: true
