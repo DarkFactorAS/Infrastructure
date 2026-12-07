@@ -211,3 +211,4 @@ jobs:
             env_file.write("\nEOF\n")
 
         print(f"Config written to: {output_path}")
+        PY
