@@ -60,7 +60,7 @@ load_env_file() {
   local file="$1" line key val
   [[ -r "$file" ]] || die "Cannot read env file: $file"
   log "Loading settings from $file"
-  if [[ "$(stat -c '%a' "$file")" =~ [1-7]$ ]]; then
+  if (( 0$(stat -c '%a' "$file") & 077 )); then
     warn "$file is readable by other users; it may hold secrets. Consider: chmod 600 $file"
   fi
   while IFS= read -r line || [[ -n "$line" ]]; do
