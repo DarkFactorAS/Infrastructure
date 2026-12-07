@@ -2,4 +2,4 @@
 #
 # Script to run Linux release upgrade
 #
-do-release-upgrade
+sudo do-release-upgrade
