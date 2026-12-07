@@ -30,7 +30,6 @@ jobs:
     uses: ./.github/workflows/infrastructure-adminer-deploy.yml
     with:
       environment: staging
-      adminer_default_server: "{{ vars.DATABASE_HOST }}:{{ secrets.DATABASE_PORT }}"
     secrets: inherit
 
   production:
@@ -39,6 +38,4 @@ jobs:
     uses: ./.github/workflows/infrastructure-adminer-deploy.yml
     with:
       environment: production
-      adminer_default_server: "{{ vars.DATABASE_HOST }}:{{ secrets.DATABASE_PORT }}"
     secrets: inherit
-
