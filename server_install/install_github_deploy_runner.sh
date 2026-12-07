@@ -183,8 +183,10 @@ if $UNINSTALL; then
       || die "Provide --token (a removal token) or GITHUB_PAT to unregister."
   fi
   log "Unregistering runner from GitHub"
-  as_runner "./config.sh remove --token '$REG_TOKEN'" || warn "Unregister failed; remove it in the GitHub UI."
-  rm -rf "$RUNNER_DIR"
+if ! as_runner "./config.sh remove --token '$REG_TOKEN'"; then
+    die "Unregister failed; runner directory was retained."
+fi
+rm -rf "$RUNNER_DIR"
   log "Runner removed. (User '$RUNNER_USER' was left in place.)"
   exit 0
 fi
