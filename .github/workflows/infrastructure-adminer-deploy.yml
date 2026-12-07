@@ -56,8 +56,8 @@ jobs:
     - name: Run Docker container
       run:
         docker run -p ${{ env.EXTERNAL_PORT }}:${{ env.INTERNAL_PORT }} \
-        --name ${{ steps.convert_to_lowercase.outputs.DOCKER_NAME }}-${{ inputs.environment }} \
         -e ADMINER_DEFAULT_SERVER="${{ env.ADMINER_DEFAULT_SERVER }}" \
+        --name ${{ steps.convert_to_lowercase.outputs.DOCKER_NAME }}-${{ inputs.environment }} \
         --restart unless-stopped \
         --detach \
         adminer:latest
