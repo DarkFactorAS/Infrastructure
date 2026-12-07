@@ -47,7 +47,7 @@ sudo systemctl restart docker
 # group (note: users in this
 # group effectively have root-level privileges on the host):
 
-sudo usermod -aG docker $USER
+sudo usermod -aG docker "${SUDO_USER:-$USER}"
 newgrp docker
 
 # Verify Setup
