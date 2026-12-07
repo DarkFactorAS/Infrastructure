@@ -29,11 +29,15 @@ on:
         type: string
       config_path:
         required: false
-        default: "~/www-config"
+        default: "www-config"
         type: string
       image_name:
         required: true
         type: string
+      restart_automatically:
+        required: false
+        default: true
+        type: boolean
 
 jobs:
   deploy:
@@ -46,7 +50,7 @@ jobs:
       INTERNAL_PORT: 8080
       EXTERNAL_PORT: ${{ inputs.external_port }}
       ASPNETCORE_ENVIRONMENT: ${{ inputs.environment }}
-      CONFIG_PATH: ${{ inputs.config_path }}
+      CONFIG_PATH: ${{ vars.CONFIG_SERVER_PATH }}/${{ inputs.config_path }}
       CONFIG_ENCRYPTIONNAME: "${{ inputs.app_name }}_EncryptionKey"
       CONFIG_ENCRYPTIONKEY: ${{ secrets.CONFIG_ENCRYPTIONKEY }}
 
@@ -56,7 +60,7 @@ jobs:
       packages: read
 
     # To be able to deploy on the local server
-    runs-on: self-hosted
+    runs-on: self-hosted-${{ inputs.environment }}
 
     environment: ${{ inputs.environment }}
 
@@ -115,9 +119,9 @@ jobs:
         docker run \
           -e ASPNETCORE_ENVIRONMENT=${{ env.ASPNETCORE_ENVIRONMENT }} \
           -e ${{ env.CONFIG_ENCRYPTIONNAME }}=${{ env.CONFIG_ENCRYPTIONKEY }} \
-          -v "${CONFIG_PATH/#\~/$HOME}:/app/Config" \
+          -v "${CONFIG_PATH}:/app/Config" \
           --detach \
           --publish ${{ env.EXTERNAL_PORT }}:${{ env.INTERNAL_PORT }} \
           --name ${{ steps.convert_to_lowercase.outputs.DOCKER_NAME }} \
-          --restart unless-stopped \
+          --restart=${{ inputs.restart_automatically && 'unless-stopped' || 'no' }} \
           ${{ inputs.image_name }}
