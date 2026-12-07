@@ -173,6 +173,9 @@ gh_api_token() {   # $1 = registration-token | remove-token
 # ---------- uninstall ----------
 if $UNINSTALL; then
   [[ -d "$RUNNER_DIR" ]] || die "No runner found in $RUNNER_DIR"
+  RUNNER_DIR="$(realpath -e -- "$RUNNER_DIR")" || die "Cannot resolve runner directory."
+  [[ "$RUNNER_DIR" == /opt/* ]] || die "Refusing to remove runner directory outside /opt: $RUNNER_DIR"
+  [[ -f "$RUNNER_DIR/.runner" ]] || die "No runner configuration found in $RUNNER_DIR"
   log "Stopping and removing service"
   (cd "$RUNNER_DIR" && ./svc.sh stop || true; ./svc.sh uninstall || true)
   if [[ -z "$REG_TOKEN" ]]; then
