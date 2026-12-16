@@ -226,3 +226,23 @@ jobs:
 
         print(f"Rendered config written to: {output_path}")
         PY
+
+    - name: Deploy config file to destination
+      env:
+        CONFIG_FILE: appsettings.${{ env.ASPNETCORE_ENVIRONMENT }}.json
+      run: |
+        set -euo pipefail
+        RENDERED_CONFIG="$RUNNER_TEMP/plain/$CONFIG_FILE"
+        if [ ! -f "$RENDERED_CONFIG" ]; then
+          echo "Rendered config file does not exist: $RENDERED_CONFIG"
+          exit 1
+        fi
+        mkdir -p "$CONFIG_DESTINATION_PATH"
+        install -m 600 "$RENDERED_CONFIG" "$CONFIG_DESTINATION_PATH/$CONFIG_FILE"
+        echo "Config deployed to: $CONFIG_DESTINATION_PATH/$CONFIG_FILE"
+
+    - name: Remove rendered config from runner temp
+      if: always()
+      env:
+        CONFIG_FILE: appsettings.${{ env.ASPNETCORE_ENVIRONMENT }}.json
+      run: rm -f "$RUNNER_TEMP/plain/$CONFIG_FILE"
