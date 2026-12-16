@@ -92,7 +92,8 @@ jobs:
     env:
       ASPNETCORE_ENVIRONMENT: ${{ inputs.environment }}
       CONFIG_SOURCE_PATH: ${{ inputs.config_source_path }}
-      CONFIG_DESTINATION_PATH: ${{ vars.CONFIG_SERVER_PATH }}/${{ inputs.config_destination_path }}
+      CONFIG_SERVER_ROOT: ${{ vars.CONFIG_SERVER_PATH }}
+      CONFIG_DESTINATION_SUBPATH: ${{ inputs.config_destination_path }}
       CONFIG_SETTINGS: ${{ inputs.config_settings }}
 
     steps:
@@ -413,8 +414,30 @@ jobs:
         CONFIG_FILE: appsettings.${{ env.ASPNETCORE_ENVIRONMENT }}.json
       run: |
         set -euo pipefail
-        dest_dir="${CONFIG_DESTINATION_PATH/#\~/$HOME}"
+        root_raw="${CONFIG_SERVER_ROOT/#\~/$HOME}"
+        if [ -z "$root_raw" ]; then
+          echo "::error::CONFIG_SERVER_PATH is not configured"
+          exit 1
+        fi
+        root_dir="$(realpath -m -- "$root_raw")"
+        dest_dir="$(realpath -m -- "$root_dir/$CONFIG_DESTINATION_SUBPATH")"
+        case "$dest_dir" in
+          "$root_dir"|"$root_dir"/*) ;;
+          *)
+            echo "::error::config_destination_path resolves outside CONFIG_SERVER_PATH"
+            exit 1
+            ;;
+        esac
         mkdir -p "$dest_dir"
+        # Re-check after creation in case a symlink was traversed.
+        dest_dir="$(realpath -e -- "$dest_dir")"
+        case "$dest_dir" in
+          "$root_dir"|"$root_dir"/*) ;;
+          *)
+            echo "::error::config_destination_path resolves outside CONFIG_SERVER_PATH"
+            exit 1
+            ;;
+        esac
         tmp="$dest_dir/.$CONFIG_FILE.tmp.$GITHUB_RUN_ID"
         trap 'rm -f "$tmp"' EXIT
         rm -f "$tmp"
