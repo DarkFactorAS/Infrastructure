@@ -193,9 +193,15 @@ jobs:
         if "bugreportweb" in config_settings:
             replacements["BUGREPORTSERVER.URL"] = os.environ.get("BUGREPORTSERVER_URL", "")
 
+        # Render a copy where the encryption flag placeholder becomes a unique marker,
+        # so its schema-defined location can be recorded for later verification.
+        encrypted_marker = "__DFCONFIG_ISENCRYPTED_MARKER__"
+        marker_result = result
         for token, value in replacements.items():
             if value:
                 result = result.replace(token, value)
+                marker_value = f'"{encrypted_marker}"' if token == "\"CONFIG.ISENCRYPTED\"" else value
+                marker_result = marker_result.replace(token, marker_value)
 
         unresolved_required = [
             "CONFIG.ISENCRYPTED",
@@ -216,6 +222,27 @@ jobs:
         except json.JSONDecodeError as exc:
             print(f"Error: generated CONFIG is not valid JSON: {exc}", file=sys.stderr)
             sys.exit(1)
+
+        def find_marker_paths(node, path):
+            if isinstance(node, dict):
+                for key, value in node.items():
+                    yield from find_marker_paths(value, path + [key])
+            elif isinstance(node, list):
+                for index, item in enumerate(node):
+                    yield from find_marker_paths(item, path + [index])
+            elif node == encrypted_marker:
+                yield path
+
+        try:
+            marker_paths = list(find_marker_paths(json.loads(marker_result), []))
+        except json.JSONDecodeError as exc:
+            print(f"Error: could not locate CONFIG.ISENCRYPTED placeholder: {exc}", file=sys.stderr)
+            sys.exit(1)
+        if len(marker_paths) != 1:
+            print(f"Error: expected exactly one CONFIG.ISENCRYPTED placeholder in template, found {len(marker_paths)}", file=sys.stderr)
+            sys.exit(1)
+        with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env_file:
+            env_file.write(f"CONFIG_ISENCRYPTED_PATH={json.dumps(marker_paths[0])}\n")
 
         output_dir = pathlib.Path(os.environ["RUNNER_TEMP"]) / "plain"
         output_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -286,16 +313,15 @@ jobs:
             print(f"Encrypted config verification failed: {message}", file=sys.stderr)
             sys.exit(1)
 
-        def has_encrypted_true(node):
-            if isinstance(node, dict):
-                for key, value in node.items():
-                    if isinstance(key, str) and key.lower() == "isconfigencrypted" and value is True:
-                        return True
-                    if has_encrypted_true(value):
-                        return True
-            elif isinstance(node, list):
-                return any(has_encrypted_true(item) for item in node)
-            return False
+        def value_at_path(node, path):
+            for segment in path:
+                if isinstance(segment, int) and isinstance(node, list) and 0 <= segment < len(node):
+                    node = node[segment]
+                elif isinstance(segment, str) and isinstance(node, dict) and segment in node:
+                    node = node[segment]
+                else:
+                    return None
+            return node
 
         temp = os.environ["RUNNER_TEMP"]
         name = os.environ["CONFIG_FILE"]
@@ -312,8 +338,15 @@ jobs:
         except (ValueError, UnicodeDecodeError):
             fail("encrypted file is not valid JSON")
 
-        if not has_encrypted_true(data):
-            fail("IsConfigEncrypted is missing or not true")
+        try:
+            encrypted_path = json.loads(os.environ["CONFIG_ISENCRYPTED_PATH"])
+        except (KeyError, ValueError):
+            fail("location of the CONFIG.ISENCRYPTED placeholder is unknown")
+        if not isinstance(encrypted_path, list) or not encrypted_path:
+            fail("location of the CONFIG.ISENCRYPTED placeholder is invalid")
+
+        if value_at_path(data, encrypted_path) is not True:
+            fail("IsConfigEncrypted is missing or not true at the expected location")
 
         try:
             with open(plain_path, "rb") as f:
