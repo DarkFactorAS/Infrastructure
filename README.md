@@ -113,4 +113,4 @@ DFCommonLib.ConfigEncryptor is installed unpinned, so the latest version is used
 
 #### Runner notes
 
-The tool and the NuGet config are installed only under `$RUNNER_TEMP` and removed after every run, so no global dotnet or NuGet state changes on the self-hosted runners. The job timeout is 10 minutes.
+The tool and the NuGet config are installed under `$RUNNER_TEMP` and removed after every run. `NUGET_PACKAGES` is not isolated, so `setup-dotnet` and the tool install can still read and populate the shared .NET/NuGet caches on the self-hosted runners. The job timeout is 10 minutes.
