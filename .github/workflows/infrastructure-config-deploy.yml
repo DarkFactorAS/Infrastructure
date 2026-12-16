@@ -227,6 +227,106 @@ jobs:
         print(f"Rendered config written to: {output_path}")
         PY
 
+    - name: Setup .NET
+      uses: actions/setup-dotnet@v5
+      with:
+        dotnet-version: 11.0.x
+
+    - name: Create temporary NuGet config
+      run: |
+        set -euo pipefail
+        umask 077
+        cat > "$RUNNER_TEMP/nuget.config" <<'EOF'
+        <?xml version="1.0" encoding="utf-8"?>
+        <configuration>
+          <packageSources>
+            <clear />
+            <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />
+            <add key="DarkFactorAS" value="https://nuget.pkg.github.com/DarkFactorAS/index.json" />
+          </packageSources>
+          <packageSourceCredentials>
+            <DarkFactorAS>
+              <add key="Username" value="DarkFactorAS" />
+              <add key="ClearTextPassword" value="%NUGET_TOKEN%" />
+            </DarkFactorAS>
+          </packageSourceCredentials>
+        </configuration>
+        EOF
+        chmod 600 "$RUNNER_TEMP/nuget.config"
+
+    - name: Install DFCommonLib.ConfigEncryptor
+      env:
+        NUGET_TOKEN: ${{ secrets.NUGET_TOKEN }}
+      run: |
+        set -euo pipefail
+        rm -rf "$RUNNER_TEMP/dftools"
+        dotnet tool install DFCommonLib.ConfigEncryptor --tool-path "$RUNNER_TEMP/dftools" --configfile "$RUNNER_TEMP/nuget.config"
+
+    - name: Encrypt config
+      env:
+        DFCOMMONLIB_ENCRYPTIONKEY: ${{ secrets.CONFIG_ENCRYPTIONKEY }}
+        CONFIG_FILE: appsettings.${{ env.ASPNETCORE_ENVIRONMENT }}.json
+      run: |
+        set -euo pipefail
+        rm -rf "$RUNNER_TEMP/enc"
+        mkdir -p -m 700 "$RUNNER_TEMP/enc"
+        "$RUNNER_TEMP/dftools/dfconfig-encrypt" --file "$RUNNER_TEMP/plain/$CONFIG_FILE" --out "$RUNNER_TEMP/enc/$CONFIG_FILE"
+        chmod 600 "$RUNNER_TEMP/enc/$CONFIG_FILE"
+
+    - name: Verify encrypted config
+      env:
+        CONFIG_FILE: appsettings.${{ env.ASPNETCORE_ENVIRONMENT }}.json
+      run: |
+        set -euo pipefail
+        python3 -I - <<'PY'
+        import json
+        import os
+        import sys
+
+        def fail(message):
+            print(f"Encrypted config verification failed: {message}", file=sys.stderr)
+            sys.exit(1)
+
+        def has_encrypted_true(node):
+            if isinstance(node, dict):
+                for key, value in node.items():
+                    if isinstance(key, str) and key.lower() == "isconfigencrypted" and value is True:
+                        return True
+                    if has_encrypted_true(value):
+                        return True
+            elif isinstance(node, list):
+                return any(has_encrypted_true(item) for item in node)
+            return False
+
+        temp = os.environ["RUNNER_TEMP"]
+        name = os.environ["CONFIG_FILE"]
+        enc_path = os.path.join(temp, "enc", name)
+        plain_path = os.path.join(temp, "plain", name)
+
+        if not os.path.isfile(enc_path) or os.path.getsize(enc_path) == 0:
+            fail("encrypted file is missing or empty")
+
+        with open(enc_path, "rb") as f:
+            enc_bytes = f.read()
+        try:
+            data = json.loads(enc_bytes.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            fail("encrypted file is not valid JSON")
+
+        if not has_encrypted_true(data):
+            fail("IsConfigEncrypted is missing or not true")
+
+        try:
+            with open(plain_path, "rb") as f:
+                plain_bytes = f.read()
+        except OSError:
+            fail("plain file could not be read for comparison")
+        if enc_bytes == plain_bytes:
+            fail("encrypted file is identical to the plain file")
+
+        print("Encrypted config verified.")
+        PY
+
     - name: Deploy config file to destination
       env:
         CONFIG_FILE: appsettings.${{ env.ASPNETCORE_ENVIRONMENT }}.json
