@@ -10,7 +10,11 @@
 #     vars.DATABASE_SSLMODE
 #     secrets.DATABASE_USERNAME
 #     secrets.DATABASE_PASSWORD
-#     secrets.CONFIG_ENCRYPTIONKEY (optional)
+#     secrets.CONFIG_ENCRYPTIONKEY (required)
+#     secrets.NUGET_TOKEN (required, used to install DFCommonLib.ConfigEncryptor)
+#
+# The generated config is always encrypted: IsConfigEncrypted is always true
+# and plain-text config is never written to the server.
 #
 # Account settings (required when config_settings includes accountserver):
 #     vars.ACCOUNTSERVER_URL
@@ -50,6 +54,25 @@ on:
         required: false
         default: ""
         type: string
+    secrets:
+      CONFIG_ENCRYPTIONKEY:
+        description: "Key the generated config is encrypted with"
+        required: true
+      NUGET_TOKEN:
+        description: "Token for installing DFCommonLib.ConfigEncryptor from the DarkFactorAS GitHub Packages NuGet feed"
+        required: true
+      DATABASE_USERNAME:
+        description: "Database user name"
+        required: false
+      DATABASE_PASSWORD:
+        description: "Database password"
+        required: false
+      ACCOUNTSERVER_CLIENTID:
+        description: "Account server client id (needed when config_settings includes accountserver)"
+        required: false
+      ACCOUNTSERVER_CLIENTSECRET:
+        description: "Account server client secret (needed when config_settings includes accountserver)"
+        required: false
 
 jobs:
 
@@ -61,7 +84,7 @@ jobs:
       contents: read
 
     # Timeout for the job
-    timeout-minutes: 5
+    timeout-minutes: 10
 
     # To be able to deploy on the local server
     runs-on: self-hosted-${{ inputs.environment }}
@@ -71,12 +94,28 @@ jobs:
       CONFIG_SOURCE_PATH: ${{ inputs.config_source_path }}
       CONFIG_DESTINATION_PATH: ${{ vars.CONFIG_SERVER_PATH }}/${{ inputs.config_destination_path }}
       CONFIG_SETTINGS: ${{ inputs.config_settings }}
-      CONFIG_ENCRYPTIONKEY: ${{ secrets.CONFIG_ENCRYPTIONKEY }}
 
     steps:
 
     - name: Checkout repository
       uses: actions/checkout@v6
+
+    - name: Verify encryption secrets
+      env:
+        CONFIG_ENCRYPTIONKEY: ${{ secrets.CONFIG_ENCRYPTIONKEY }}
+        NUGET_TOKEN: ${{ secrets.NUGET_TOKEN }}
+      run: |
+        missing=""
+        if [ -z "$CONFIG_ENCRYPTIONKEY" ]; then
+          missing="CONFIG_ENCRYPTIONKEY"
+        fi
+        if [ -z "$NUGET_TOKEN" ]; then
+          missing="${missing:+$missing, }NUGET_TOKEN"
+        fi
+        if [ -n "$missing" ]; then
+          echo "::error::Missing required secret(s): $missing. Encryption is mandatory for this workflow."
+          exit 1
+        fi
 
     - name: Read config template into CONFIG_TEMPLATE
       env:
