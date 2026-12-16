@@ -359,22 +359,21 @@ jobs:
         print("Encrypted config verified.")
         PY
 
-    - name: Deploy config file to destination
+    - name: Deploy encrypted config
       env:
         CONFIG_FILE: appsettings.${{ env.ASPNETCORE_ENVIRONMENT }}.json
       run: |
         set -euo pipefail
-        RENDERED_CONFIG="$RUNNER_TEMP/enc/$CONFIG_FILE"
-        if [ ! -f "$RENDERED_CONFIG" ]; then
-          echo "Encrypted config file does not exist: $RENDERED_CONFIG"
-          exit 1
-        fi
-        mkdir -p "$CONFIG_DESTINATION_PATH"
-        install -m 600 "$RENDERED_CONFIG" "$CONFIG_DESTINATION_PATH/$CONFIG_FILE"
-        echo "Config deployed to: $CONFIG_DESTINATION_PATH/$CONFIG_FILE"
+        dest_dir="${CONFIG_DESTINATION_PATH/#\~/$HOME}"
+        mkdir -p "$dest_dir"
+        tmp="$dest_dir/.$CONFIG_FILE.tmp.$GITHUB_RUN_ID"
+        trap 'rm -f "$tmp"' EXIT
+        rm -f "$tmp"
+        install -m 600 "$RUNNER_TEMP/enc/$CONFIG_FILE" "$tmp"
+        chmod 600 "$tmp"
+        mv -f "$tmp" "$dest_dir/$CONFIG_FILE"
+        echo "Encrypted config written to: $dest_dir/$CONFIG_FILE"
 
-    - name: Remove rendered config from runner temp
+    - name: Cleanup temporary files
       if: always()
-      env:
-        CONFIG_FILE: appsettings.${{ env.ASPNETCORE_ENVIRONMENT }}.json
-      run: rm -f "$RUNNER_TEMP/plain/$CONFIG_FILE" "$RUNNER_TEMP/enc/$CONFIG_FILE"
+      run: rm -rf "$RUNNER_TEMP/plain" "$RUNNER_TEMP/enc" "$RUNNER_TEMP/dftools" "$RUNNER_TEMP/nuget.config"
