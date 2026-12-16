@@ -165,12 +165,8 @@ jobs:
         config_settings = os.environ.get("CONFIG_SETTINGS", "")
         result = template
 
-        # No encryption step runs here, so values are written as plain text and
-        # IsConfigEncrypted must be false for the application to read them.
-        isEncrypted = False
-
         replacements = {
-            "\"CONFIG.ISENCRYPTED\"": str(isEncrypted).lower(),
+            "\"CONFIG.ISENCRYPTED\"": "false",
             "DATABASE.SSLMODE": os.environ.get("DATABASE_SSLMODE", ""),
             "DATABASE.SERVER": os.environ.get("DATABASE_SERVER", ""),
             "DATABASE.PORT": os.environ.get("DATABASE_PORT", ""),
@@ -222,13 +218,31 @@ jobs:
             print(f"Error: generated CONFIG is not valid JSON: {exc}", file=sys.stderr)
             sys.exit(1)
 
-        output_path = pathlib.Path(os.path.expanduser(os.environ["CONFIG_DESTINATION_PATH"])) / os.environ["CONFIG_FILE"]
+        output_dir = pathlib.Path(os.environ["RUNNER_TEMP"]) / "plain"
+        output_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        output_path = output_dir / os.environ["CONFIG_FILE"]
         output_path.write_text(result + "\n", encoding="utf-8")
+        os.chmod(output_path, 0o600)
 
-        with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env_file:
-            env_file.write("CONFIG<<EOF\n")
-            env_file.write(result)
-            env_file.write("\nEOF\n")
-
-        print(f"Config written to: {output_path}")
+        print(f"Rendered config written to: {output_path}")
         PY
+
+    - name: Deploy config file to destination
+      env:
+        CONFIG_FILE: appsettings.${{ env.ASPNETCORE_ENVIRONMENT }}.json
+      run: |
+        set -euo pipefail
+        RENDERED_CONFIG="$RUNNER_TEMP/plain/$CONFIG_FILE"
+        if [ ! -f "$RENDERED_CONFIG" ]; then
+          echo "Rendered config file does not exist: $RENDERED_CONFIG"
+          exit 1
+        fi
+        mkdir -p "$CONFIG_DESTINATION_PATH"
+        install -m 600 "$RENDERED_CONFIG" "$CONFIG_DESTINATION_PATH/$CONFIG_FILE"
+        echo "Config deployed to: $CONFIG_DESTINATION_PATH/$CONFIG_FILE"
+
+    - name: Remove rendered config from runner temp
+      if: always()
+      env:
+        CONFIG_FILE: appsettings.${{ env.ASPNETCORE_ENVIRONMENT }}.json
+      run: rm -f "$RUNNER_TEMP/plain/$CONFIG_FILE"
