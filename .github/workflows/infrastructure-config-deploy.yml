@@ -368,7 +368,9 @@ jobs:
         mkdir -p "$dest_dir"
         tmp="$dest_dir/.$CONFIG_FILE.tmp.$GITHUB_RUN_ID"
         trap 'rm -f "$tmp"' EXIT
-        cp "$RUNNER_TEMP/enc/$CONFIG_FILE" "$tmp"
+        rm -f "$tmp"
+        install -m 600 "$RUNNER_TEMP/enc/$CONFIG_FILE" "$tmp"
+        chmod 600 "$tmp"
         mv -f "$tmp" "$dest_dir/$CONFIG_FILE"
         echo "Encrypted config written to: $dest_dir/$CONFIG_FILE"
 
