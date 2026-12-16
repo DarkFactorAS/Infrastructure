@@ -10,12 +10,11 @@
 #     vars.DATABASE_SSLMODE
 #     secrets.DATABASE_USERNAME
 #     secrets.DATABASE_PASSWORD
-#     secrets.CONFIG_ENCRYPTIONKEY (optional, not used by this workflow)
-#     secrets.NUGET_TOKEN (optional, not used by this workflow)
+#     secrets.CONFIG_ENCRYPTIONKEY (required, key used to encrypt the config)
+#     secrets.NUGET_TOKEN (required, used to install DFCommonLib.ConfigEncryptor)
 #
-# The generated config is NOT encrypted: this workflow does not run
-# DFCommonLib.ConfigEncryptor, so IsConfigEncrypted is always set to false and
-# the database/account secrets are written to the server as plain text.
+# The generated config is encrypted with DFCommonLib.ConfigEncryptor before it
+# is deployed, so callers must pass both CONFIG_ENCRYPTIONKEY and NUGET_TOKEN.
 #
 # Account settings (required when config_settings includes accountserver):
 #     vars.ACCOUNTSERVER_URL
@@ -57,11 +56,11 @@ on:
         type: string
     secrets:
       CONFIG_ENCRYPTIONKEY:
-        description: "Not used by this workflow; the generated config is not encrypted"
-        required: false
+        description: "Encryption key used by DFCommonLib.ConfigEncryptor to encrypt the generated config"
+        required: true
       NUGET_TOKEN:
-        description: "Not used by this workflow; DFCommonLib.ConfigEncryptor is not installed"
-        required: false
+        description: "Token for the DarkFactorAS NuGet feed, used to install DFCommonLib.ConfigEncryptor"
+        required: true
       DATABASE_USERNAME:
         description: "Database user name"
         required: false
