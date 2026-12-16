@@ -302,6 +302,10 @@ jobs:
     - name: Verify encrypted config
       env:
         CONFIG_FILE: appsettings.${{ env.ASPNETCORE_ENVIRONMENT }}.json
+        DATABASE_USERNAME: ${{ secrets.DATABASE_USERNAME }}
+        DATABASE_PASSWORD: ${{ secrets.DATABASE_PASSWORD }}
+        ACCOUNTSERVER_CLIENTID: ${{ secrets.ACCOUNTSERVER_CLIENTID }}
+        ACCOUNTSERVER_CLIENTSECRET: ${{ secrets.ACCOUNTSERVER_CLIENTSECRET }}
       run: |
         set -euo pipefail
         python3 -I - <<'PY'
@@ -355,6 +359,51 @@ jobs:
             fail("plain file could not be read for comparison")
         if enc_bytes == plain_bytes:
             fail("encrypted file is identical to the plain file")
+
+        # A differing file is not proof of encryption (flipping IsConfigEncrypted alone
+        # changes the bytes). Assert that every secret substituted into the plain config
+        # has been transformed and no longer appears in clear text in the encrypted file.
+        try:
+            plain_data = json.loads(plain_bytes.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            fail("plain file is not valid JSON")
+
+        def string_leaves(node):
+            if isinstance(node, dict):
+                for value in node.values():
+                    yield from string_leaves(value)
+            elif isinstance(node, list):
+                for item in node:
+                    yield from string_leaves(item)
+            elif isinstance(node, str):
+                yield node
+
+        secret_names = ["DATABASE_USERNAME", "DATABASE_PASSWORD"]
+        if "accountserver" in os.environ.get("CONFIG_SETTINGS", ""):
+            secret_names += ["ACCOUNTSERVER_CLIENTID", "ACCOUNTSERVER_CLIENTSECRET"]
+        secrets = [v for v in (os.environ.get(n, "").strip() for n in secret_names) if v]
+
+        plain_leaves = list(string_leaves(plain_data))
+        enc_leaves = set(string_leaves(data))
+        enc_text = enc_bytes.decode("utf-8")
+        sensitive_found = False
+        for secret in secrets:
+            containing = [leaf for leaf in plain_leaves if secret in leaf]
+            if not containing:
+                continue
+            sensitive_found = True
+            # Plain values holding a secret must not survive unchanged anywhere.
+            for leaf in containing:
+                if leaf in enc_leaves or json.dumps(leaf)[1:-1] in enc_text:
+                    fail("a config value containing a secret was not encrypted")
+            # The secret itself must not appear in clear text. Very short secrets can
+            # collide with ciphertext by chance, so they are only checked as whole values.
+            if secret in enc_leaves:
+                fail("a secret value was not encrypted")
+            if len(secret) >= 8 and (secret in enc_text or json.dumps(secret)[1:-1] in enc_text):
+                fail("a secret value appears in clear text in the encrypted file")
+        if secrets and not sensitive_found:
+            fail("no secret values were found in the plain config to verify encryption against")
 
         print("Encrypted config verified.")
         PY
