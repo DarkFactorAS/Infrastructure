@@ -166,7 +166,7 @@ jobs:
         result = template
 
         replacements = {
-            "\"CONFIG.ISENCRYPTED\"": "true",
+            "\"CONFIG.ISENCRYPTED\"": "false",
             "DATABASE.SSLMODE": os.environ.get("DATABASE_SSLMODE", ""),
             "DATABASE.SERVER": os.environ.get("DATABASE_SERVER", ""),
             "DATABASE.PORT": os.environ.get("DATABASE_PORT", ""),
