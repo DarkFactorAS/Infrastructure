@@ -289,10 +289,13 @@ jobs:
     - name: Install DFCommonLib.ConfigEncryptor
       env:
         NUGET_TOKEN: ${{ secrets.NUGET_TOKEN }}
+        # Pinned to a reviewed release so a new publish cannot change encryption
+        # behavior or break deploys. Update deliberately after reviewing a release.
+        CONFIG_ENCRYPTOR_VERSION: "1.0.0"
       run: |
         set -euo pipefail
         rm -rf "$RUNNER_TEMP/dftools"
-        dotnet tool install DFCommonLib.ConfigEncryptor --tool-path "$RUNNER_TEMP/dftools" --configfile "$RUNNER_TEMP/nuget.config"
+        dotnet tool install DFCommonLib.ConfigEncryptor --version "$CONFIG_ENCRYPTOR_VERSION" --tool-path "$RUNNER_TEMP/dftools" --configfile "$RUNNER_TEMP/nuget.config"
 
     - name: Encrypt config
       env:
