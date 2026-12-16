@@ -56,7 +56,7 @@ Plain-text config is never written to the server. Any failure, including encrypt
 | --- | --- | --- |
 | `environment` | yes | Environment to deploy to. Also selects the runner (`self-hosted-<environment>`) and the template file `appsettings.<environment>.json`. |
 | `config_source_path` | yes | Directory containing the environment-specific config templates. |
-| `config_destination_path` | yes | Directory (below `vars.CONFIG_SERVER_PATH`) where the encrypted config file is written. |
+| `config_destination_path` | yes | Directory where the encrypted config file is written. The workflow joins it to `vars.CONFIG_SERVER_PATH` as `<CONFIG_SERVER_PATH>/<config_destination_path>` without validating it. Keeping the path below `CONFIG_SERVER_PATH` is a convention, not an enforced rule: `..` segments (for example `../../etc`) resolve outside the root on the runner. Pass only trusted relative paths without `..`. |
 | `config_settings` | no | Optional config groups: `accountserver`, `bugreportweb`. |
 
 #### Secrets
