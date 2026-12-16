@@ -331,9 +331,9 @@ jobs:
         CONFIG_FILE: appsettings.${{ env.ASPNETCORE_ENVIRONMENT }}.json
       run: |
         set -euo pipefail
-        RENDERED_CONFIG="$RUNNER_TEMP/plain/$CONFIG_FILE"
+        RENDERED_CONFIG="$RUNNER_TEMP/enc/$CONFIG_FILE"
         if [ ! -f "$RENDERED_CONFIG" ]; then
-          echo "Rendered config file does not exist: $RENDERED_CONFIG"
+          echo "Encrypted config file does not exist: $RENDERED_CONFIG"
           exit 1
         fi
         mkdir -p "$CONFIG_DESTINATION_PATH"
@@ -344,4 +344,4 @@ jobs:
       if: always()
       env:
         CONFIG_FILE: appsettings.${{ env.ASPNETCORE_ENVIRONMENT }}.json
-      run: rm -f "$RUNNER_TEMP/plain/$CONFIG_FILE"
+      run: rm -f "$RUNNER_TEMP/plain/$CONFIG_FILE" "$RUNNER_TEMP/enc/$CONFIG_FILE"
