@@ -56,7 +56,7 @@ jobs:
     - name: Run Docker container
       run: |
         docker run -p ${{ env.EXTERNAL_PORT }}:${{ env.INTERNAL_PORT }} \
-        -e ADMINER_DEFAULT_SERVER="${{ env.ADMINER_DEFAULT_SERVER }}" \
+        -e "ADMINER_DEFAULT_SERVER=$ADMINER_DEFAULT_SERVER" \
         --name ${{ steps.convert_to_lowercase.outputs.DOCKER_NAME }}-${{ inputs.environment }} \
         --restart unless-stopped \
         --detach \
