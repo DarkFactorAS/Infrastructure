@@ -10,11 +10,12 @@
 #     vars.DATABASE_SSLMODE
 #     secrets.DATABASE_USERNAME
 #     secrets.DATABASE_PASSWORD
-#     secrets.CONFIG_ENCRYPTIONKEY (required)
-#     secrets.NUGET_TOKEN (required, used to install DFCommonLib.ConfigEncryptor)
+#     secrets.CONFIG_ENCRYPTIONKEY (optional, not used by this workflow)
+#     secrets.NUGET_TOKEN (optional, not used by this workflow)
 #
-# The generated config is always encrypted: IsConfigEncrypted is always true
-# and plain-text config is never written to the server.
+# The generated config is NOT encrypted: this workflow does not run
+# DFCommonLib.ConfigEncryptor, so IsConfigEncrypted is always set to false and
+# the database/account secrets are written to the server as plain text.
 #
 # Account settings (required when config_settings includes accountserver):
 #     vars.ACCOUNTSERVER_URL
@@ -56,11 +57,11 @@ on:
         type: string
     secrets:
       CONFIG_ENCRYPTIONKEY:
-        description: "Key the generated config is encrypted with"
-        required: true
+        description: "Not used by this workflow; the generated config is not encrypted"
+        required: false
       NUGET_TOKEN:
-        description: "Token for installing DFCommonLib.ConfigEncryptor from the DarkFactorAS GitHub Packages NuGet feed"
-        required: true
+        description: "Not used by this workflow; DFCommonLib.ConfigEncryptor is not installed"
+        required: false
       DATABASE_USERNAME:
         description: "Database user name"
         required: false
@@ -99,23 +100,6 @@ jobs:
 
     - name: Checkout repository
       uses: actions/checkout@v6
-
-    - name: Verify encryption secrets
-      env:
-        CONFIG_ENCRYPTIONKEY: ${{ secrets.CONFIG_ENCRYPTIONKEY }}
-        NUGET_TOKEN: ${{ secrets.NUGET_TOKEN }}
-      run: |
-        missing=""
-        if [ -z "$CONFIG_ENCRYPTIONKEY" ]; then
-          missing="CONFIG_ENCRYPTIONKEY"
-        fi
-        if [ -z "$NUGET_TOKEN" ]; then
-          missing="${missing:+$missing, }NUGET_TOKEN"
-        fi
-        if [ -n "$missing" ]; then
-          echo "::error::Missing required secret(s): $missing. Encryption is mandatory for this workflow."
-          exit 1
-        fi
 
     - name: Read config template into CONFIG_TEMPLATE
       env:
@@ -181,12 +165,9 @@ jobs:
         config_settings = os.environ.get("CONFIG_SETTINGS", "")
         result = template
 
+        # No encryption step runs here, so values are written as plain text and
+        # IsConfigEncrypted must be false for the application to read them.
         isEncrypted = False
-        config_encryptionkey = os.environ.get("CONFIG_ENCRYPTIONKEY", "").strip()
-        if config_encryptionkey:
-            isEncrypted = True
-        else:
-            print("Warning: CONFIG_ENCRYPTIONKEY is not set. IsConfigEncrypted will be set to false.", file=sys.stderr)
 
         replacements = {
             "\"CONFIG.ISENCRYPTED\"": str(isEncrypted).lower(),
