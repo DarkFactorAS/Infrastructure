@@ -242,6 +242,11 @@ jobs:
         if len(marker_paths) != 1:
             print(f"Error: expected exactly one CONFIG.ISENCRYPTED placeholder in template, found {len(marker_paths)}", file=sys.stderr)
             sys.exit(1)
+        # dfconfig-encrypt only sets IsConfigEncrypted on the root object, so the
+        # placeholder must live there for verification to match.
+        if marker_paths[0] != ["IsConfigEncrypted"]:
+            print(f"Error: CONFIG.ISENCRYPTED placeholder must be the root 'IsConfigEncrypted' property, found at {json.dumps(marker_paths[0])}", file=sys.stderr)
+            sys.exit(1)
         with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env_file:
             env_file.write(f"CONFIG_ISENCRYPTED_PATH={json.dumps(marker_paths[0])}\n")
 
