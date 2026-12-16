@@ -48,7 +48,7 @@ The reusable workflow `.github/workflows/infrastructure-config-deploy.yml` rende
 - always sets `IsConfigEncrypted` to `true`, and
 - atomically writes only the encrypted file to `vars.CONFIG_SERVER_PATH/<config_destination_path>`.
 
-Plain-text config is never written to the server. Any failure, including encryption or verification, fails the job and leaves the existing config in place.
+Plain-text config is never written to the server. Any failure before the atomic replacement, including encryption or verification, fails the job and leaves the existing config in place. A failure in the cleanup step (which runs with `if: always()`) can still fail the job after the new config has replaced the old one.
 
 #### Inputs
 
