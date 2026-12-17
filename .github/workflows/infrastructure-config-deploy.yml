@@ -2,12 +2,10 @@
 # Deploy an appsettings configuration file from a repository template.
 #
 # Runs as two jobs, because .NET cannot be installed on the self-hosted runners:
-#   1. encrypt (GitHub-hosted): renders the template, encrypts it and stores the
-#      result in the environment secret ENCRYPTED_CONFIG.
-#   2. deploy (self-hosted): writes ENCRYPTED_CONFIG to disk on the server.
-#
-# ENCRYPTED_CONFIG must be an environment secret. Those are read when a job starts,
-# whereas repository secrets are read when the run is queued and would be stale.
+#   1. encrypt (GitHub-hosted): renders the template, encrypts it with .NET, adds a
+#      transport encryption layer and uploads the result as a 1-day artifact.
+#   2. deploy (self-hosted): downloads the artifact, removes the transport layer and
+#      writes the config, still encrypted by .NET, to disk on the server.
 #
 
 #
@@ -20,12 +18,12 @@
 #     secrets.DATABASE_PASSWORD
 #     secrets.CONFIG_ENCRYPTIONKEY (required, key used to encrypt the config)
 #     secrets.NUGET_TOKEN (required, used to install DFCommonLib.ConfigEncryptor)
-#     secrets.CONFIG_SECRET_WRITE_TOKEN (required, used to write ENCRYPTED_CONFIG;
-#         GITHUB_TOKEN is not able to write secrets)
+#     secrets.CONFIG_TRANSFER_KEY (required, encrypts the artifact passed between the
+#         jobs. Create it with: openssl rand -base64 32)
 #
 # The generated config is encrypted with DFCommonLib.ConfigEncryptor before it
 # is deployed, so callers must pass CONFIG_ENCRYPTIONKEY, NUGET_TOKEN and
-# CONFIG_SECRET_WRITE_TOKEN.
+# CONFIG_TRANSFER_KEY.
 #
 # Account settings (required when config_settings includes accountserver):
 #     vars.ACCOUNTSERVER_URL
@@ -72,12 +70,9 @@ on:
       NUGET_TOKEN:
         description: "Token for the DarkFactorAS NuGet feed, used to install DFCommonLib.ConfigEncryptor"
         required: true
-      CONFIG_SECRET_WRITE_TOKEN:
-        description: "Token with write access to the environment secrets of the calling repository"
+      CONFIG_TRANSFER_KEY:
+        description: "Long random key used to encrypt the artifact that carries the config between the jobs"
         required: true
-      ENCRYPTED_CONFIG:
-        description: "Written by the encrypt job and read by the deploy job. Do not set by hand"
-        required: false
       DATABASE_USERNAME:
         description: "Database user name"
         required: false
@@ -107,7 +102,8 @@ jobs:
     runs-on: ubuntu-latest
 
     outputs:
-      config_sha256: ${{ steps.store.outputs.config_sha256 }}
+      config_sha256: ${{ steps.package.outputs.config_sha256 }}
+      artifact_name: ${{ steps.package.outputs.artifact_name }}
 
     env:
       ASPNETCORE_ENVIRONMENT: ${{ inputs.environment }}
@@ -435,25 +431,38 @@ jobs:
         print("Encrypted config verified.")
         PY
 
-    - name: Store encrypted config in environment secret
-      id: store
+    - name: Encrypt config for transfer
+      id: package
       env:
-        GH_TOKEN: ${{ secrets.CONFIG_SECRET_WRITE_TOKEN }}
+        CONFIG_TRANSFER_KEY: ${{ secrets.CONFIG_TRANSFER_KEY }}
         CONFIG_FILE: appsettings.${{ env.ASPNETCORE_ENVIRONMENT }}.json
+        CONFIG_DESTINATION_SUBPATH: ${{ inputs.config_destination_path }}
       run: |
         set -euo pipefail
-        # Base64 keeps the file byte-exact and on one line. GitHub masks each line of a
-        # multi-line secret, so raw JSON would mask every "{" and "}" in the logs.
-        base64 -w0 "$RUNNER_TEMP/enc/$CONFIG_FILE" > "$RUNNER_TEMP/enc/config.b64"
-        size="$(stat -c %s "$RUNNER_TEMP/enc/config.b64")"
-        if [ "$size" -gt 48000 ]; then
-          echo "::error::Encrypted config is $size bytes as base64, which exceeds the 48 KB limit for GitHub secrets"
+        if [ "${#CONFIG_TRANSFER_KEY}" -lt 32 ]; then
+          echo "::error::CONFIG_TRANSFER_KEY is missing or shorter than 32 characters. Create one with: openssl rand -base64 32"
           exit 1
         fi
-        gh secret set ENCRYPTED_CONFIG --repo "$GITHUB_REPOSITORY" --env "$ASPNETCORE_ENVIRONMENT" < "$RUNNER_TEMP/enc/config.b64"
-        # Lets the deploy job detect a stale secret or one overwritten by another run.
+        # The options must match the decryption in the deploy job.
+        openssl enc -aes-256-cbc -md sha256 -pbkdf2 -iter 600000 -salt \
+          -pass env:CONFIG_TRANSFER_KEY \
+          -in "$RUNNER_TEMP/enc/$CONFIG_FILE" -out "$RUNNER_TEMP/enc/config.enc"
+        # Lets the deploy job detect a corrupt or tampered artifact.
         sha="$(sha256sum "$RUNNER_TEMP/enc/$CONFIG_FILE" | cut -d' ' -f1)"
+        # Unique per config, so one run can deploy several configs.
+        id="$(printf '%s\n' "$ASPNETCORE_ENVIRONMENT" "$CONFIG_SOURCE_PATH" "$CONFIG_DESTINATION_SUBPATH" | sha256sum | cut -c1-16)"
         echo "config_sha256=$sha" >> "$GITHUB_OUTPUT"
+        echo "artifact_name=config-$id" >> "$GITHUB_OUTPUT"
+
+    - name: Upload encrypted config
+      uses: actions/upload-artifact@v7
+      with:
+        name: ${{ steps.package.outputs.artifact_name }}
+        path: ${{ runner.temp }}/enc/config.enc
+        if-no-files-found: error
+        retention-days: 1
+        # Allows the job to be re-run within the same workflow run
+        overwrite: true
 
     - name: Cleanup temporary files
       if: always()
@@ -462,7 +471,7 @@ jobs:
   deploy:
     needs: encrypt
 
-    # Required for the job to read the environment secret written by the encrypt job
+    # Gives the job access to the variables and secrets of the environment
     environment:
       name: ${{ inputs.environment }}
 
@@ -482,23 +491,39 @@ jobs:
 
     steps:
 
-    - name: Read encrypted config from secret
+    - name: Prepare temporary directory
+      run: |
+        set -euo pipefail
+        rm -rf "$RUNNER_TEMP/enc"
+        mkdir -p -m 700 "$RUNNER_TEMP/enc"
+
+    - name: Download encrypted config
+      uses: actions/download-artifact@v8
+      with:
+        name: ${{ needs.encrypt.outputs.artifact_name }}
+        path: ${{ runner.temp }}/enc
+
+    - name: Remove transfer encryption
       env:
-        ENCRYPTED_CONFIG: ${{ secrets.ENCRYPTED_CONFIG }}
+        CONFIG_TRANSFER_KEY: ${{ secrets.CONFIG_TRANSFER_KEY }}
         EXPECTED_SHA256: ${{ needs.encrypt.outputs.config_sha256 }}
       run: |
         set -euo pipefail
-        if [ -z "$ENCRYPTED_CONFIG" ]; then
-          echo "::error::ENCRYPTED_CONFIG is empty. The caller must use 'secrets: inherit' or pass ENCRYPTED_CONFIG explicitly"
+        if ! command -v openssl >/dev/null; then
+          echo "::error::openssl is not installed on this runner"
           exit 1
         fi
-        rm -rf "$RUNNER_TEMP/enc"
-        mkdir -p -m 700 "$RUNNER_TEMP/enc"
         umask 077
-        printf '%s' "$ENCRYPTED_CONFIG" | base64 -d > "$RUNNER_TEMP/enc/$CONFIG_FILE"
+        # The options must match the encryption in the encrypt job.
+        if ! openssl enc -d -aes-256-cbc -md sha256 -pbkdf2 -iter 600000 \
+          -pass env:CONFIG_TRANSFER_KEY \
+          -in "$RUNNER_TEMP/enc/config.enc" -out "$RUNNER_TEMP/enc/$CONFIG_FILE"; then
+          echo "::error::Could not decrypt the config artifact. Check that CONFIG_TRANSFER_KEY is the same in both jobs"
+          exit 1
+        fi
         actual="$(sha256sum "$RUNNER_TEMP/enc/$CONFIG_FILE" | cut -d' ' -f1)"
         if [ "$actual" != "$EXPECTED_SHA256" ]; then
-          echo "::error::ENCRYPTED_CONFIG is not the config encrypted by this run. It is stale or was overwritten by another run; re-run all jobs"
+          echo "::error::The config artifact does not match the config encrypted by this run"
           exit 1
         fi
 

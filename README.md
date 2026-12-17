@@ -50,8 +50,8 @@ The reusable workflow `.github/workflows/infrastructure-config-deploy.yml` rende
 
 The work is split into two jobs, because .NET cannot be installed on the self-hosted runners:
 
-1. `encrypt` runs on `ubuntu-latest`. It renders, encrypts and verifies the config, then stores it base64-encoded in the **environment** secret `ENCRYPTED_CONFIG` of the calling repository.
-2. `deploy` runs on `self-hosted-<environment>`. It decodes `ENCRYPTED_CONFIG`, checks that its SHA-256 matches what `encrypt` produced, and writes it to disk. It needs neither .NET nor the clear-text secrets.
+1. `encrypt` runs on `ubuntu-latest`. It renders, encrypts and verifies the config, encrypts the whole file once more with `openssl` (AES-256) and `CONFIG_TRANSFER_KEY`, and uploads it as an artifact that expires after 1 day.
+2. `deploy` runs on `self-hosted-<environment>`. It downloads the artifact, removes the `openssl` layer, checks that the SHA-256 matches what `encrypt` produced, and writes the file to disk. That file is still encrypted by DFCommonLib.ConfigEncryptor. The job needs neither .NET, `CONFIG_ENCRYPTIONKEY` nor the clear-text secrets.
 
 Plain-text config is never written to the server. Any failure before the atomic replacement, including encryption or verification, fails the job and leaves the existing config in place. A failure in the cleanup step (which runs with `if: always()`) can still fail the job after the new config has replaced the old one.
 
@@ -70,20 +70,14 @@ Required:
 
 - `CONFIG_ENCRYPTIONKEY`: key used to encrypt the config.
 - `NUGET_TOKEN`: token used to install DFCommonLib.ConfigEncryptor. It needs `read:packages` on the DarkFactorAS GitHub Packages feed.
-- `CONFIG_SECRET_WRITE_TOKEN`: token used to write `ENCRYPTED_CONFIG`, since `GITHUB_TOKEN` cannot write secrets. Use a fine-grained token limited to the calling repositories with the `Environments: read and write` permission, or a classic token with the `repo` scope.
-
-Managed by the workflow:
-
-- `ENCRYPTED_CONFIG`: created and overwritten on every run. Do not set it by hand. The base64 value is limited to 48 KB, which is about 36 KB of encrypted config.
+- `CONFIG_TRANSFER_KEY`: key that protects the artifact passed between the jobs. At least 32 characters; create it with `openssl rand -base64 32`. Do not reuse `CONFIG_ENCRYPTIONKEY`.
 
 Optional at call time, but checked at runtime:
 
 - `DATABASE_USERNAME` and `DATABASE_PASSWORD`: always required by the job.
 - `ACCOUNTSERVER_CLIENTID` and `ACCOUNTSERVER_CLIENTSECRET`: required when `config_settings` includes `accountserver`.
 
-Use `secrets: inherit`. A caller that lists its secrets explicitly must also pass `ENCRYPTED_CONFIG: ${{ secrets.ENCRYPTED_CONFIG }}`, otherwise it is empty in the `deploy` job.
-
-There is one `ENCRYPTED_CONFIG` per repository and environment, so do not run several config deploys for the same environment in parallel. If they collide, the checksum test fails the job instead of deploying the wrong config.
+`secrets: inherit` is still supported.
 
 #### Variables
 
@@ -114,7 +108,7 @@ jobs:
 
 v2.0 is a breaking change. Callers pinned to `@v1.x` keep working. To move to `@v2.0`:
 
-1. Add the `CONFIG_ENCRYPTIONKEY`, `NUGET_TOKEN` and `CONFIG_SECRET_WRITE_TOKEN` secrets.
+1. Add the `CONFIG_ENCRYPTIONKEY`, `NUGET_TOKEN` and `CONFIG_TRANSFER_KEY` secrets.
 2. Make sure the application can decrypt a config where `IsConfigEncrypted` is `true`.
 
 The draft's v1.10 and the `encrypt_config` input were dropped in favour of mandatory encryption.
@@ -125,4 +119,4 @@ DFCommonLib.ConfigEncryptor is installed unpinned, so the latest version is used
 
 #### Runner notes
 
-.NET and the encryption tool are only installed on the GitHub-hosted runner. Both jobs reference the environment, so an environment with required reviewers asks for approval twice. Each job has a timeout of 10 minutes.
+.NET and the encryption tool are only installed on the GitHub-hosted runner. The self-hosted runner needs `openssl`. Both jobs reference the environment, so an environment with required reviewers asks for approval twice. Each job has a timeout of 10 minutes.
