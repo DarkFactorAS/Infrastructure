@@ -457,9 +457,7 @@ jobs:
         # Lets the deploy job detect a corrupt or tampered artifact.
         sha="$(sha256sum "$RUNNER_TEMP/enc/$CONFIG_FILE" | cut -d' ' -f1)"
         # Unique per config, so one run can deploy several configs.
-        id="$(printf '%s\n' "$ASPNETCORE_ENVIRONMENT" "$CONFIG_SOURCE_PATH" "$CONFIG_DESTINATION_SUBPATH" | sha256sum | cut -c1-16)"
-        echo "config_sha256=$sha" >> "$GITHUB_OUTPUT"
-        echo "artifact_name=config-$id" >> "$GITHUB_OUTPUT"
+id="$(printf '%s\n' "$ASPNETCORE_ENVIRONMENT" "$CONFIG_SOURCE_PATH" "$CONFIG_DESTINATION_SUBPATH" "$CONFIG_SETTINGS" | sha256sum | cut -c1-16)"
 
     - name: Upload encrypted config
       uses: actions/upload-artifact@v7
