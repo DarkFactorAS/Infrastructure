@@ -183,7 +183,7 @@ jobs:
             "\"CONFIG.ISENCRYPTED\"": "false",
             "DATABASE.SSLMODE": os.environ.get("DATABASE_SSLMODE", ""),
             "DATABASE.SERVER": os.environ.get("DATABASE_SERVER", ""),
-            "DATABASE.PORT": os.environ.get("DATABASE_PORT", ""),
+            "DATABASE.PORT": os.environ.get("DATABASE_PORT", "").strip(),
             "DATABASE.USERNAME": os.environ.get("DATABASE_USERNAME", ""),
             "DATABASE.PASSWORD": os.environ.get("DATABASE_PASSWORD", ""),
             "DATABASE.NAME": os.environ.get("DATABASE_NAME", ""),
@@ -233,10 +233,35 @@ jobs:
 
         # Validate that generated output is valid JSON.
         try:
-            json.loads(result)
+            config = json.loads(result)
         except json.JSONDecodeError as exc:
             print(f"Error: generated CONFIG is not valid JSON: {exc}", file=sys.stderr)
             sys.exit(1)
+
+        # Exception list: keys whose value must be an integer. A string value such as
+        # "Port": "3000" or "Port": "DATABASE.PORT" is rendered as a JSON number. The
+        # encrypt step only encrypts strings, so these stay in plain text and the
+        # application can bind them to int properties. Keys match case-insensitively,
+        # like .NET configuration binding.
+        integer_keys = {"port"}
+
+        def convert_integers(node, path):
+            if isinstance(node, dict):
+                for key, value in node.items():
+                    if key.lower() in integer_keys and isinstance(value, str):
+                        if not re.fullmatch(r"[0-9]+", value.strip()):
+                            location = "/".join(str(segment) for segment in path + [key])
+                            print(f"Error: {location} must be an integer", file=sys.stderr)
+                            sys.exit(1)
+                        node[key] = int(value.strip())
+                    else:
+                        convert_integers(value, path + [key])
+            elif isinstance(node, list):
+                for index, item in enumerate(node):
+                    convert_integers(item, path + [index])
+
+        convert_integers(config, [])
+        result = json.dumps(config, indent=2, ensure_ascii=False)
 
         def find_marker_paths(node, path):
             if isinstance(node, dict):
@@ -335,7 +360,8 @@ jobs:
         # Compares the rendered config with the encrypted one value by value. Only the
         # values that the encrypt step changed are verified: each must have been a
         # non-empty string and must now have the shape of DFCrypt.Encrypt output.
-        # Unchanged values are template text the tool leaves alone, and are skipped.
+        # Unchanged values are template text the tool leaves alone, such as numbers like
+        # the database port, and are skipped.
 
         # DFCrypt.Encrypt: base64(nonce (12 bytes) + tag (16 bytes) + ciphertext),
         # where the AES-GCM ciphertext has the same length as the UTF-8 plain text.

@@ -53,6 +53,8 @@ The work is split into two jobs, because .NET cannot be installed on the self-ho
 1. `encrypt` runs on `ubuntu-latest`. It renders, encrypts and verifies the config, encrypts the whole file once more with `openssl` (AES-256) and `CONFIG_TRANSFER_KEY`, and uploads it as an artifact that expires after 1 day.
 2. `deploy` runs on `self-hosted-<environment>`. It downloads the artifact, removes the `openssl` layer, checks that the SHA-256 matches what `encrypt` produced, and writes the file to disk. That file is still encrypted by DFCommonLib.ConfigEncryptor. The job needs neither .NET, `CONFIG_ENCRYPTIONKEY` nor the clear-text secrets.
 
+Keys named `Port` (any casing) must hold an integer. A string such as `"Port": "3000"` or `"Port": "DATABASE.PORT"` is rendered as a JSON number, so it is not encrypted and the application can read it as an `int`. To add more keys, extend `integer_keys` in the generate step.
+
 Plain-text config is never written to the server. Any failure before the atomic replacement, including encryption or verification, fails the job and leaves the existing config in place. A failure in the cleanup step (which runs with `if: always()`) can still fail the job after the new config has replaced the old one.
 
 #### Inputs
@@ -83,7 +85,7 @@ Optional at call time, but checked at runtime:
 
 - `DATABASE_SERVER`
 - `DATABASE_NAME`
-- `DATABASE_PORT`
+- `DATABASE_PORT` (must be an integer)
 - `DATABASE_SSLMODE`
 - `CONFIG_SERVER_PATH`
 - `ACCOUNTSERVER_URL` (required when `config_settings` includes `accountserver`)
