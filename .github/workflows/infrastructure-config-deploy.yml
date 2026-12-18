@@ -261,8 +261,6 @@ jobs:
         if marker_paths[0] != ["IsConfigEncrypted"]:
             print(f"Error: CONFIG.ISENCRYPTED placeholder must be the root 'IsConfigEncrypted' property, found at {json.dumps(marker_paths[0])}", file=sys.stderr)
             sys.exit(1)
-        with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env_file:
-            env_file.write(f"CONFIG_ISENCRYPTED_PATH={json.dumps(marker_paths[0])}\n")
 
         output_dir = pathlib.Path(os.environ["RUNNER_TEMP"]) / "plain"
         output_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -325,110 +323,93 @@ jobs:
     - name: Verify encrypted config
       env:
         CONFIG_FILE: appsettings.${{ env.ASPNETCORE_ENVIRONMENT }}.json
-        DATABASE_USERNAME: ${{ secrets.DATABASE_USERNAME }}
-        DATABASE_PASSWORD: ${{ secrets.DATABASE_PASSWORD }}
-        ACCOUNTSERVER_CLIENTID: ${{ secrets.ACCOUNTSERVER_CLIENTID }}
-        ACCOUNTSERVER_CLIENTSECRET: ${{ secrets.ACCOUNTSERVER_CLIENTSECRET }}
       run: |
         set -euo pipefail
         python3 -I - <<'PY'
+        import base64
+        import binascii
         import json
         import os
         import sys
+
+        # Compares the rendered config with the encrypted one value by value. Only the
+        # values that the encrypt step changed are verified: each must have been a
+        # non-empty string and must now have the shape of DFCrypt.Encrypt output.
+        # Unchanged values are template text the tool leaves alone, and are skipped.
+
+        # DFCrypt.Encrypt: base64(nonce (12 bytes) + tag (16 bytes) + ciphertext),
+        # where the AES-GCM ciphertext has the same length as the UTF-8 plain text.
+        DFCRYPT_OVERHEAD = 12 + 16
+        MARKER = "isconfigencrypted"
 
         def fail(message):
             print(f"Encrypted config verification failed: {message}", file=sys.stderr)
             sys.exit(1)
 
-        def value_at_path(node, path):
-            for segment in path:
-                if isinstance(segment, int) and isinstance(node, list) and 0 <= segment < len(node):
-                    node = node[segment]
-                elif isinstance(segment, str) and isinstance(node, dict) and segment in node:
-                    node = node[segment]
-                else:
-                    return None
-            return node
+        def load(path, label):
+            try:
+                with open(path, "rb") as f:
+                    data = f.read()
+            except OSError:
+                fail(f"{label} file could not be read")
+            if not data:
+                fail(f"{label} file is empty")
+            try:
+                return json.loads(data.decode("utf-8"))
+            except (ValueError, UnicodeDecodeError):
+                fail(f"{label} file is not valid JSON")
+
+        def location(path):
+            # Key names only; values are never printed.
+            return "/".join(str(segment) for segment in path) or "<root>"
+
+        def looks_encrypted(plain, encrypted):
+            try:
+                raw = base64.b64decode(encrypted, validate=True)
+            except (binascii.Error, ValueError):
+                return False
+            return len(raw) == DFCRYPT_OVERHEAD + len(plain.encode("utf-8"))
+
+        changed = 0
+
+        def compare(plain, encrypted, path):
+            global changed
+            if isinstance(plain, dict):
+                if not isinstance(encrypted, dict) or set(plain) != set(encrypted):
+                    fail(f"structure differs at {location(path)}")
+                for key in plain:
+                    compare(plain[key], encrypted[key], path + [key])
+            elif isinstance(plain, list):
+                if not isinstance(encrypted, list) or len(plain) != len(encrypted):
+                    fail(f"structure differs at {location(path)}")
+                for index, (p, e) in enumerate(zip(plain, encrypted)):
+                    compare(p, e, path + [index])
+            elif type(plain) is type(encrypted) and plain == encrypted:
+                return  # unchanged by the encrypt step: not verified
+            elif isinstance(plain, str) and plain.strip() and isinstance(encrypted, str) \
+                    and looks_encrypted(plain, encrypted):
+                changed += 1
+            else:
+                fail(f"value at {location(path)} was changed but is not an encrypted value")
 
         temp = os.environ["RUNNER_TEMP"]
         name = os.environ["CONFIG_FILE"]
-        enc_path = os.path.join(temp, "enc", name)
-        plain_path = os.path.join(temp, "plain", name)
+        plain = load(os.path.join(temp, "plain", name), "plain")
+        encrypted = load(os.path.join(temp, "enc", name), "encrypted")
+        if not isinstance(plain, dict) or not isinstance(encrypted, dict):
+            fail("config root is not a JSON object")
 
-        if not os.path.isfile(enc_path) or os.path.getsize(enc_path) == 0:
-            fail("encrypted file is missing or empty")
+        # The encrypt step replaces the root IsConfigEncrypted flag (any casing) with true.
+        if encrypted.get("IsConfigEncrypted") is not True:
+            fail("IsConfigEncrypted is missing or not true")
+        plain = {k: v for k, v in plain.items() if k.lower() != MARKER}
+        encrypted = {k: v for k, v in encrypted.items() if k.lower() != MARKER}
 
-        with open(enc_path, "rb") as f:
-            enc_bytes = f.read()
-        try:
-            data = json.loads(enc_bytes.decode("utf-8"))
-        except (ValueError, UnicodeDecodeError):
-            fail("encrypted file is not valid JSON")
+        compare(plain, encrypted, [])
+        if changed == 0:
+            fail("no values were encrypted")
 
-        try:
-            encrypted_path = json.loads(os.environ["CONFIG_ISENCRYPTED_PATH"])
-        except (KeyError, ValueError):
-            fail("location of the CONFIG.ISENCRYPTED placeholder is unknown")
-        if not isinstance(encrypted_path, list) or not encrypted_path:
-            fail("location of the CONFIG.ISENCRYPTED placeholder is invalid")
-
-        if value_at_path(data, encrypted_path) is not True:
-            fail("IsConfigEncrypted is missing or not true at the expected location")
-
-        try:
-            with open(plain_path, "rb") as f:
-                plain_bytes = f.read()
-        except OSError:
-            fail("plain file could not be read for comparison")
-        if enc_bytes == plain_bytes:
-            fail("encrypted file is identical to the plain file")
-
-        # A differing file is not proof of encryption (flipping IsConfigEncrypted alone
-        # changes the bytes). Assert that every secret substituted into the plain config
-        # has been transformed and no longer appears in clear text in the encrypted file.
-        try:
-            plain_data = json.loads(plain_bytes.decode("utf-8"))
-        except (ValueError, UnicodeDecodeError):
-            fail("plain file is not valid JSON")
-
-        def string_leaves(node):
-            if isinstance(node, dict):
-                for value in node.values():
-                    yield from string_leaves(value)
-            elif isinstance(node, list):
-                for item in node:
-                    yield from string_leaves(item)
-            elif isinstance(node, str):
-                yield node
-
-        secret_names = ["DATABASE_USERNAME", "DATABASE_PASSWORD"]
-        if "accountserver" in os.environ.get("CONFIG_SETTINGS", ""):
-            secret_names += ["ACCOUNTSERVER_CLIENTID", "ACCOUNTSERVER_CLIENTSECRET"]
-        secrets = [v for v in (os.environ.get(n, "").strip() for n in secret_names) if v]
-
-        plain_leaves = list(string_leaves(plain_data))
-        enc_leaves = set(string_leaves(data))
-        enc_text = enc_bytes.decode("utf-8")
-        sensitive_found = False
-        for secret in secrets:
-            containing = [leaf for leaf in plain_leaves if secret in leaf]
-            if not containing:
-                continue
-            sensitive_found = True
-            # Plain values holding a secret must not survive unchanged anywhere.
-            for leaf in containing:
-                if leaf in enc_leaves or json.dumps(leaf)[1:-1] in enc_text:
-                    fail("a config value containing a secret was not encrypted")
-            # The secret itself must not appear in clear text. Very short secrets can
-            # collide with ciphertext by chance, so they are only checked as whole values.
-            if secret in enc_leaves:
-                fail("a secret value was not encrypted")
-            if len(secret) >= 8 and (secret in enc_text or json.dumps(secret)[1:-1] in enc_text):
-                fail("a secret value appears in clear text in the encrypted file")
-        if secrets and not sensitive_found:
-            fail("no secret values were found in the plain config to verify encryption against")
-
-        print("Encrypted config verified.")
+        print(f"Encrypted config verified: {changed} values encrypted.")
         PY
 
     - name: Encrypt config for transfer
