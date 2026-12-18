@@ -18,6 +18,10 @@ on:
         required: false
         default: "Dockerfile"
         type: string
+      mariadb_version:
+        required: false
+        default: "11"
+        type: string
       project_name:
         required: true
         type: string
@@ -71,4 +75,4 @@ jobs:
         --env MARIADB_ROOT_PASSWORD='${{ secrets.DATABASE_PASSWORD }}' 
         --restart unless-stopped
         --detach 
-        mariadb:10.4
+        mariadb:${{ inputs.mariadb_version }}
