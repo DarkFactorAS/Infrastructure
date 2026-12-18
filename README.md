@@ -121,4 +121,6 @@ DFCommonLib.ConfigEncryptor is installed unpinned, so the latest version is used
 
 #### Runner notes
 
+The config file is written with owner `<runner user>`, group `docker` and mode `640`, so members of the `docker` group can read it. The runner user must be a member of the `docker` group (`install_github_deploy_runner.sh --docker` sets this up), and every directory above the file must be traversable by the group, otherwise the job fails or the application cannot read the file.
+
 .NET and the encryption tool are only installed on the GitHub-hosted runner. The self-hosted runner needs `openssl`. Both jobs reference the environment, so an environment with required reviewers asks for approval twice. Each job has a timeout of 10 minutes.
