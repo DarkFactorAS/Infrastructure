@@ -1,6 +1,12 @@
 #
 # Deploy an appsettings configuration file from a repository template.
 #
+# Runs as two jobs, because .NET cannot be installed on the self-hosted runners:
+#   1. encrypt (GitHub-hosted): renders the template, encrypts it with .NET, adds a
+#      transport encryption layer and uploads the result as a 1-day artifact.
+#   2. deploy (self-hosted): downloads the artifact, removes the transport layer and
+#      writes the config, still encrypted by .NET, to disk on the server.
+#
 
 #
 # Database variables and secrets:
@@ -12,9 +18,12 @@
 #     secrets.DATABASE_PASSWORD
 #     secrets.CONFIG_ENCRYPTIONKEY (required, key used to encrypt the config)
 #     secrets.NUGET_TOKEN (required, used to install DFCommonLib.ConfigEncryptor)
+#     secrets.CONFIG_TRANSFER_KEY (required, encrypts the artifact passed between the
+#         jobs. Create it with: openssl rand -base64 32)
 #
 # The generated config is encrypted with DFCommonLib.ConfigEncryptor before it
-# is deployed, so callers must pass both CONFIG_ENCRYPTIONKEY and NUGET_TOKEN.
+# is deployed, so callers must pass CONFIG_ENCRYPTIONKEY, NUGET_TOKEN and
+# CONFIG_TRANSFER_KEY.
 #
 # Account settings (required when config_settings includes accountserver):
 #     vars.ACCOUNTSERVER_URL
@@ -61,6 +70,9 @@ on:
       NUGET_TOKEN:
         description: "Token for the DarkFactorAS NuGet feed, used to install DFCommonLib.ConfigEncryptor"
         required: true
+      CONFIG_TRANSFER_KEY:
+        description: "Long random key used to encrypt the artifact that carries the config between the jobs"
+        required: true
       DATABASE_USERNAME:
         description: "Database user name"
         required: false
@@ -76,7 +88,7 @@ on:
 
 jobs:
 
-  deploy:
+  encrypt:
     environment:
       name: ${{ inputs.environment }}
 
@@ -86,14 +98,16 @@ jobs:
     # Timeout for the job
     timeout-minutes: 10
 
-    # To be able to deploy on the local server
-    runs-on: self-hosted-${{ inputs.environment }}
+    # GitHub-hosted, to be able to install .NET
+    runs-on: ubuntu-latest
+
+    outputs:
+      config_sha256: ${{ steps.package.outputs.config_sha256 }}
+      artifact_name: ${{ steps.package.outputs.artifact_name }}
 
     env:
       ASPNETCORE_ENVIRONMENT: ${{ inputs.environment }}
       CONFIG_SOURCE_PATH: ${{ inputs.config_source_path }}
-      CONFIG_SERVER_ROOT: ${{ vars.CONFIG_SERVER_PATH }}
-      CONFIG_DESTINATION_SUBPATH: ${{ inputs.config_destination_path }}
       CONFIG_SETTINGS: ${{ inputs.config_settings }}
 
     steps:
@@ -169,7 +183,7 @@ jobs:
             "\"CONFIG.ISENCRYPTED\"": "false",
             "DATABASE.SSLMODE": os.environ.get("DATABASE_SSLMODE", ""),
             "DATABASE.SERVER": os.environ.get("DATABASE_SERVER", ""),
-            "DATABASE.PORT": os.environ.get("DATABASE_PORT", ""),
+            "DATABASE.PORT": os.environ.get("DATABASE_PORT", "").strip(),
             "DATABASE.USERNAME": os.environ.get("DATABASE_USERNAME", ""),
             "DATABASE.PASSWORD": os.environ.get("DATABASE_PASSWORD", ""),
             "DATABASE.NAME": os.environ.get("DATABASE_NAME", ""),
@@ -219,10 +233,35 @@ jobs:
 
         # Validate that generated output is valid JSON.
         try:
-            json.loads(result)
+            config = json.loads(result)
         except json.JSONDecodeError as exc:
             print(f"Error: generated CONFIG is not valid JSON: {exc}", file=sys.stderr)
             sys.exit(1)
+
+        # Exception list: keys whose value must be an integer. A string value such as
+        # "Port": "3000" or "Port": "DATABASE.PORT" is rendered as a JSON number. The
+        # encrypt step only encrypts strings, so these stay in plain text and the
+        # application can bind them to int properties. Keys match case-insensitively,
+        # like .NET configuration binding.
+        integer_keys = {"port"}
+
+        def convert_integers(node, path):
+            if isinstance(node, dict):
+                for key, value in node.items():
+                    if key.lower() in integer_keys and isinstance(value, str):
+                        if not re.fullmatch(r"[0-9]+", value.strip()):
+                            location = "/".join(str(segment) for segment in path + [key])
+                            print(f"Error: {location} must be an integer", file=sys.stderr)
+                            sys.exit(1)
+                        node[key] = int(value.strip())
+                    else:
+                        convert_integers(value, path + [key])
+            elif isinstance(node, list):
+                for index, item in enumerate(node):
+                    convert_integers(item, path + [index])
+
+        convert_integers(config, [])
+        result = json.dumps(config, indent=2, ensure_ascii=False)
 
         def find_marker_paths(node, path):
             if isinstance(node, dict):
@@ -247,8 +286,6 @@ jobs:
         if marker_paths[0] != ["IsConfigEncrypted"]:
             print(f"Error: CONFIG.ISENCRYPTED placeholder must be the root 'IsConfigEncrypted' property, found at {json.dumps(marker_paths[0])}", file=sys.stderr)
             sys.exit(1)
-        with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env_file:
-            env_file.write(f"CONFIG_ISENCRYPTED_PATH={json.dumps(marker_paths[0])}\n")
 
         output_dir = pathlib.Path(os.environ["RUNNER_TEMP"]) / "plain"
         output_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -291,7 +328,7 @@ jobs:
         NUGET_TOKEN: ${{ secrets.NUGET_TOKEN }}
         # Pinned to a reviewed release so a new publish cannot change encryption
         # behavior or break deploys. Update deliberately after reviewing a release.
-        CONFIG_ENCRYPTOR_VERSION: "1.0.0"
+        CONFIG_ENCRYPTOR_VERSION: "1.0.1"
       run: |
         set -euo pipefail
         rm -rf "$RUNNER_TEMP/dftools"
@@ -318,108 +355,203 @@ jobs:
       run: |
         set -euo pipefail
         python3 -I - <<'PY'
+        import base64
+        import binascii
         import json
         import os
         import sys
+
+        # Compare values and require any value containing a configured secret to change.
+        # Changed values must have the shape of DFCrypt.Encrypt output.
+
+        # DFCrypt.Encrypt: base64(nonce (12 bytes) + tag (16 bytes) + ciphertext),
+        # where the AES-GCM ciphertext has the same length as the UTF-8 plain text.
+        DFCRYPT_OVERHEAD = 12 + 16
+        MARKER = "isconfigencrypted"
 
         def fail(message):
             print(f"Encrypted config verification failed: {message}", file=sys.stderr)
             sys.exit(1)
 
-        def value_at_path(node, path):
-            for segment in path:
-                if isinstance(segment, int) and isinstance(node, list) and 0 <= segment < len(node):
-                    node = node[segment]
-                elif isinstance(segment, str) and isinstance(node, dict) and segment in node:
-                    node = node[segment]
+        def load(path, label):
+            try:
+                with open(path, "rb") as f:
+                    data = f.read()
+            except OSError:
+                fail(f"{label} file could not be read")
+            if not data:
+                fail(f"{label} file is empty")
+            try:
+                return json.loads(data.decode("utf-8"))
+            except (ValueError, UnicodeDecodeError):
+                fail(f"{label} file is not valid JSON")
+
+        def location(path):
+            # Key names only; values are never printed.
+            return "/".join(str(segment) for segment in path) or "<root>"
+
+        def looks_encrypted(plain, encrypted):
+            try:
+                raw = base64.b64decode(encrypted, validate=True)
+            except (binascii.Error, ValueError):
+                return False
+            return len(raw) == DFCRYPT_OVERHEAD + len(plain.encode("utf-8"))
+
+        secrets = [os.environ.get(name, "") for name in ("DATABASE_USERNAME", "DATABASE_PASSWORD")]
+        if "accountserver" in os.environ.get("CONFIG_SETTINGS", ""):
+            secrets += [os.environ.get(name, "").strip() for name in
+                        ("ACCOUNTSERVER_CLIENTID", "ACCOUNTSERVER_CLIENTSECRET")]
+        secrets = [secret for secret in secrets if secret]
+        changed = 0
+        sensitive_found = False
+
+        def compare(plain, encrypted, path):
+            global changed, sensitive_found
+            if isinstance(plain, dict):
+                if not isinstance(encrypted, dict) or set(plain) != set(encrypted):
+                    fail(f"structure differs at {location(path)}")
+                for key in plain:
+                    compare(plain[key], encrypted[key], path + [key])
+            elif isinstance(plain, list):
+                if not isinstance(encrypted, list) or len(plain) != len(encrypted):
+                    fail(f"structure differs at {location(path)}")
+                for index, (p, e) in enumerate(zip(plain, encrypted)):
+                    compare(p, e, path + [index])
+            else:
+                sensitive = (isinstance(plain, str) and any(secret in plain for secret in secrets)) \
+                    or (type(plain) is int and str(plain) in secrets)
+                sensitive_found |= sensitive
+                if type(plain) is type(encrypted) and plain == encrypted:
+                    if sensitive:
+                        fail("a config value containing a secret was not encrypted")
+                elif isinstance(plain, str) and plain.strip() and isinstance(encrypted, str) \
+                        and looks_encrypted(plain, encrypted):
+                    changed += 1
                 else:
-                    return None
-            return node
+                    fail(f"value at {location(path)} was changed but is not an encrypted value")
+                if isinstance(encrypted, str) and any(
+                    encrypted == secret or (len(secret) >= 8 and secret in encrypted)
+                    for secret in secrets
+                ):
+                    fail("a secret value appears in clear text in the encrypted file")
 
         temp = os.environ["RUNNER_TEMP"]
         name = os.environ["CONFIG_FILE"]
-        enc_path = os.path.join(temp, "enc", name)
-        plain_path = os.path.join(temp, "plain", name)
+        plain = load(os.path.join(temp, "plain", name), "plain")
+        encrypted = load(os.path.join(temp, "enc", name), "encrypted")
+        if not isinstance(plain, dict) or not isinstance(encrypted, dict):
+            fail("config root is not a JSON object")
 
-        if not os.path.isfile(enc_path) or os.path.getsize(enc_path) == 0:
-            fail("encrypted file is missing or empty")
+        # The encrypt step replaces the root IsConfigEncrypted flag (any casing) with true.
+        if encrypted.get("IsConfigEncrypted") is not True:
+            fail("IsConfigEncrypted is missing or not true")
+        plain = {k: v for k, v in plain.items() if k.lower() != MARKER}
+        encrypted = {k: v for k, v in encrypted.items() if k.lower() != MARKER}
 
-        with open(enc_path, "rb") as f:
-            enc_bytes = f.read()
-        try:
-            data = json.loads(enc_bytes.decode("utf-8"))
-        except (ValueError, UnicodeDecodeError):
-            fail("encrypted file is not valid JSON")
-
-        try:
-            encrypted_path = json.loads(os.environ["CONFIG_ISENCRYPTED_PATH"])
-        except (KeyError, ValueError):
-            fail("location of the CONFIG.ISENCRYPTED placeholder is unknown")
-        if not isinstance(encrypted_path, list) or not encrypted_path:
-            fail("location of the CONFIG.ISENCRYPTED placeholder is invalid")
-
-        if value_at_path(data, encrypted_path) is not True:
-            fail("IsConfigEncrypted is missing or not true at the expected location")
-
-        try:
-            with open(plain_path, "rb") as f:
-                plain_bytes = f.read()
-        except OSError:
-            fail("plain file could not be read for comparison")
-        if enc_bytes == plain_bytes:
-            fail("encrypted file is identical to the plain file")
-
-        # A differing file is not proof of encryption (flipping IsConfigEncrypted alone
-        # changes the bytes). Assert that every secret substituted into the plain config
-        # has been transformed and no longer appears in clear text in the encrypted file.
-        try:
-            plain_data = json.loads(plain_bytes.decode("utf-8"))
-        except (ValueError, UnicodeDecodeError):
-            fail("plain file is not valid JSON")
-
-        def string_leaves(node):
-            if isinstance(node, dict):
-                for value in node.values():
-                    yield from string_leaves(value)
-            elif isinstance(node, list):
-                for item in node:
-                    yield from string_leaves(item)
-            elif isinstance(node, str):
-                yield node
-
-        secret_names = ["DATABASE_USERNAME", "DATABASE_PASSWORD"]
-        if "accountserver" in os.environ.get("CONFIG_SETTINGS", ""):
-            secret_names += ["ACCOUNTSERVER_CLIENTID", "ACCOUNTSERVER_CLIENTSECRET"]
-        secrets = [v for v in (os.environ.get(n, "").strip() for n in secret_names) if v]
-
-        plain_leaves = list(string_leaves(plain_data))
-        enc_leaves = set(string_leaves(data))
-        enc_text = enc_bytes.decode("utf-8")
-        sensitive_found = False
-        for secret in secrets:
-            containing = [leaf for leaf in plain_leaves if secret in leaf]
-            if not containing:
-                continue
-            sensitive_found = True
-            # Plain values holding a secret must not survive unchanged anywhere.
-            for leaf in containing:
-                if leaf in enc_leaves or json.dumps(leaf)[1:-1] in enc_text:
-                    fail("a config value containing a secret was not encrypted")
-            # The secret itself must not appear in clear text. Very short secrets can
-            # collide with ciphertext by chance, so they are only checked as whole values.
-            if secret in enc_leaves:
-                fail("a secret value was not encrypted")
-            if len(secret) >= 8 and (secret in enc_text or json.dumps(secret)[1:-1] in enc_text):
-                fail("a secret value appears in clear text in the encrypted file")
+        compare(plain, encrypted, [])
         if secrets and not sensitive_found:
-            fail("no secret values were found in the plain config to verify encryption against")
+            fail("no secret values were found in the plain config")
+        if changed == 0:
+            fail("no values were encrypted")
 
-        print("Encrypted config verified.")
+        print(f"Encrypted config verified: {changed} values encrypted.")
         PY
 
-    - name: Deploy encrypted config
+    - name: Encrypt config for transfer
+      id: package
       env:
+        CONFIG_TRANSFER_KEY: ${{ secrets.CONFIG_TRANSFER_KEY }}
         CONFIG_FILE: appsettings.${{ env.ASPNETCORE_ENVIRONMENT }}.json
+        CONFIG_DESTINATION_SUBPATH: ${{ inputs.config_destination_path }}
+      run: |
+        set -euo pipefail
+        if [ "${#CONFIG_TRANSFER_KEY}" -lt 32 ]; then
+          echo "::error::CONFIG_TRANSFER_KEY is missing or shorter than 32 characters. Create one with: openssl rand -base64 32"
+          exit 1
+        fi
+        # The options must match the decryption in the deploy job.
+        openssl enc -aes-256-cbc -md sha256 -pbkdf2 -iter 600000 -salt \
+          -pass env:CONFIG_TRANSFER_KEY \
+          -in "$RUNNER_TEMP/enc/$CONFIG_FILE" -out "$RUNNER_TEMP/enc/config.enc"
+        # Lets the deploy job detect a corrupt or tampered artifact.
+        sha="$(sha256sum "$RUNNER_TEMP/enc/$CONFIG_FILE" | cut -d' ' -f1)"
+        # Unique per config, so one run can deploy several configs.
+id="$(printf '%s\n' "$ASPNETCORE_ENVIRONMENT" "$CONFIG_SOURCE_PATH" "$CONFIG_DESTINATION_SUBPATH" "$CONFIG_SETTINGS" | sha256sum | cut -c1-16)"
+
+    - name: Upload encrypted config
+      uses: actions/upload-artifact@v7
+      with:
+        name: ${{ steps.package.outputs.artifact_name }}
+        path: ${{ runner.temp }}/enc/config.enc
+        if-no-files-found: error
+        retention-days: 1
+        # Allows the job to be re-run within the same workflow run
+        overwrite: true
+
+    - name: Cleanup temporary files
+      if: always()
+      run: rm -rf "$RUNNER_TEMP/plain" "$RUNNER_TEMP/enc" "$RUNNER_TEMP/dftools" "$RUNNER_TEMP/nuget.config"
+
+  deploy:
+    needs: encrypt
+
+    # Gives the job access to the variables and secrets of the environment
+    environment:
+      name: ${{ inputs.environment }}
+
+    permissions:
+      contents: read
+
+    # Timeout for the job
+    timeout-minutes: 10
+
+    # To be able to deploy on the local server
+    runs-on: self-hosted-${{ inputs.environment }}
+
+    env:
+      CONFIG_FILE: appsettings.${{ inputs.environment }}.json
+      CONFIG_SERVER_ROOT: ${{ vars.CONFIG_SERVER_PATH }}
+      CONFIG_DESTINATION_SUBPATH: ${{ inputs.config_destination_path }}
+
+    steps:
+
+    - name: Prepare temporary directory
+      run: |
+        set -euo pipefail
+        rm -rf "$RUNNER_TEMP/enc"
+        mkdir -p -m 700 "$RUNNER_TEMP/enc"
+
+    - name: Download encrypted config
+      uses: actions/download-artifact@v8
+      with:
+        name: ${{ needs.encrypt.outputs.artifact_name }}
+        path: ${{ runner.temp }}/enc
+
+    - name: Remove transfer encryption
+      env:
+        CONFIG_TRANSFER_KEY: ${{ secrets.CONFIG_TRANSFER_KEY }}
+        EXPECTED_SHA256: ${{ needs.encrypt.outputs.config_sha256 }}
+      run: |
+        set -euo pipefail
+        if ! command -v openssl >/dev/null; then
+          echo "::error::openssl is not installed on this runner"
+          exit 1
+        fi
+        umask 077
+        # The options must match the encryption in the encrypt job.
+        if ! openssl enc -d -aes-256-cbc -md sha256 -pbkdf2 -iter 600000 \
+          -pass env:CONFIG_TRANSFER_KEY \
+          -in "$RUNNER_TEMP/enc/config.enc" -out "$RUNNER_TEMP/enc/$CONFIG_FILE"; then
+          echo "::error::Could not decrypt the config artifact. Check that CONFIG_TRANSFER_KEY is the same in both jobs"
+          exit 1
+        fi
+        actual="$(sha256sum "$RUNNER_TEMP/enc/$CONFIG_FILE" | cut -d' ' -f1)"
+        if [ "$actual" != "$EXPECTED_SHA256" ]; then
+          echo "::error::The config artifact does not match the config encrypted by this run"
+          exit 1
+        fi
+
+    - name: Deploy encrypted config
       run: |
         set -euo pipefail
         root_raw="${CONFIG_SERVER_ROOT/#\~/$HOME}"
@@ -450,10 +582,18 @@ jobs:
         trap 'rm -f "$tmp"' EXIT
         rm -f "$tmp"
         install -m 600 "$RUNNER_TEMP/enc/$CONFIG_FILE" "$tmp"
-        chmod 600 "$tmp"
+        # The .NET containers run as uid/gid 1654 (the 'app' user of the Microsoft
+        # images) and read the file through that group. The group is set before the
+        # group read bit, so no other group can read the file in between.
+        config_gid=1654
+        if ! chgrp "$config_gid" "$tmp"; then
+          echo "::error::Could not set group $config_gid on the config. The group must exist on the server and the runner user must be a member of it (restart the runner service after adding it)"
+          exit 1
+        fi
+        chmod 640 "$tmp"
         mv -f "$tmp" "$dest_dir/$CONFIG_FILE"
         echo "Encrypted config written to: $dest_dir/$CONFIG_FILE"
 
     - name: Cleanup temporary files
       if: always()
-      run: rm -rf "$RUNNER_TEMP/plain" "$RUNNER_TEMP/enc" "$RUNNER_TEMP/dftools" "$RUNNER_TEMP/nuget.config"
+      run: rm -rf "$RUNNER_TEMP/enc"

@@ -48,6 +48,13 @@ The reusable workflow `.github/workflows/infrastructure-config-deploy.yml` rende
 - always sets `IsConfigEncrypted` to `true`, and
 - atomically writes only the encrypted file to `vars.CONFIG_SERVER_PATH/<config_destination_path>`.
 
+The work is split into two jobs, because .NET cannot be installed on the self-hosted runners:
+
+1. `encrypt` runs on `ubuntu-latest`. It renders, encrypts and verifies the config, encrypts the whole file once more with `openssl` (AES-256) and `CONFIG_TRANSFER_KEY`, and uploads it as an artifact that expires after 1 day.
+2. `deploy` runs on `self-hosted-<environment>`. It downloads the artifact, removes the `openssl` layer, checks that the SHA-256 matches what `encrypt` produced, and writes the file to disk. That file is still encrypted by DFCommonLib.ConfigEncryptor. The job needs neither .NET, `CONFIG_ENCRYPTIONKEY` nor the clear-text secrets.
+
+Keys named `Port` (any casing) must hold an integer. A string such as `"Port": "3000"` or `"Port": "DATABASE.PORT"` is rendered as a JSON number, so it is not encrypted and the application can read it as an `int`. To add more keys, extend `integer_keys` in the generate step.
+
 Plain-text config is never written to the server. Any failure before the atomic replacement, including encryption or verification, fails the job and leaves the existing config in place. A failure in the cleanup step (which runs with `if: always()`) can still fail the job after the new config has replaced the old one.
 
 #### Inputs
@@ -65,6 +72,7 @@ Required:
 
 - `CONFIG_ENCRYPTIONKEY`: key used to encrypt the config.
 - `NUGET_TOKEN`: token used to install DFCommonLib.ConfigEncryptor. It needs `read:packages` on the DarkFactorAS GitHub Packages feed.
+- `CONFIG_TRANSFER_KEY`: key that protects the artifact passed between the jobs. At least 32 characters; create it with `openssl rand -base64 32`. Do not reuse `CONFIG_ENCRYPTIONKEY`.
 
 Optional at call time, but checked at runtime:
 
@@ -77,7 +85,7 @@ Optional at call time, but checked at runtime:
 
 - `DATABASE_SERVER`
 - `DATABASE_NAME`
-- `DATABASE_PORT`
+- `DATABASE_PORT` (must be an integer)
 - `DATABASE_SSLMODE`
 - `CONFIG_SERVER_PATH`
 - `ACCOUNTSERVER_URL` (required when `config_settings` includes `accountserver`)
@@ -102,7 +110,7 @@ jobs:
 
 v2.0 is a breaking change. Callers pinned to `@v1.x` keep working. To move to `@v2.0`:
 
-1. Add the `CONFIG_ENCRYPTIONKEY` and `NUGET_TOKEN` secrets.
+1. Add the `CONFIG_ENCRYPTIONKEY`, `NUGET_TOKEN` and `CONFIG_TRANSFER_KEY` secrets.
 2. Make sure the application can decrypt a config where `IsConfigEncrypted` is `true`.
 
 The draft's v1.10 and the `encrypt_config` input were dropped in favour of mandatory encryption.
@@ -113,4 +121,14 @@ DFCommonLib.ConfigEncryptor is installed unpinned, so the latest version is used
 
 #### Runner notes
 
-The tool and the NuGet config are installed under `$RUNNER_TEMP` and removed after every run. `NUGET_PACKAGES` is not isolated, so `setup-dotnet` and the tool install can still read and populate the shared .NET/NuGet caches on the self-hosted runners. The job timeout is 10 minutes.
+The config file is written with owner `<runner user>`, group id `1654` and mode `640`. 1654 is the user and group the containers run as (the `app` user of the Microsoft .NET images), so only they and the runner user can read the file. The group must exist on the server and the runner user must be a member of it, otherwise the job fails:
+
+```bash
+sudo groupadd -g 1654 dotnetapp          # skip if a group with id 1654 already exists
+sudo usermod -aG 1654 <runner user>
+sudo systemctl restart 'actions.runner.*'
+```
+
+Every directory above the file must also be traversable by group 1654, otherwise the application cannot read the file.
+
+.NET and the encryption tool are only installed on the GitHub-hosted runner. The self-hosted runner needs `openssl`. Both jobs reference the environment, so an environment with required reviewers asks for approval twice. Each job has a timeout of 10 minutes.
