@@ -121,6 +121,14 @@ DFCommonLib.ConfigEncryptor is installed unpinned, so the latest version is used
 
 #### Runner notes
 
-The config file is written with owner `<runner user>`, group `docker` and mode `640`, so members of the `docker` group can read it. The runner user must be a member of the `docker` group (`install_github_deploy_runner.sh --docker` sets this up), and every directory above the file must be traversable by the group, otherwise the job fails or the application cannot read the file.
+The config file is written with owner `<runner user>`, group id `1654` and mode `640`. 1654 is the user and group the containers run as (the `app` user of the Microsoft .NET images), so only they and the runner user can read the file. The group must exist on the server and the runner user must be a member of it, otherwise the job fails:
+
+```bash
+sudo groupadd -g 1654 dotnetapp          # skip if a group with id 1654 already exists
+sudo usermod -aG 1654 <runner user>
+sudo systemctl restart 'actions.runner.*'
+```
+
+Every directory above the file must also be traversable by group 1654, otherwise the application cannot read the file.
 
 .NET and the encryption tool are only installed on the GitHub-hosted runner. The self-hosted runner needs `openssl`. Both jobs reference the environment, so an environment with required reviewers asks for approval twice. Each job has a timeout of 10 minutes.

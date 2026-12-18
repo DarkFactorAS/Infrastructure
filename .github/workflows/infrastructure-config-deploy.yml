@@ -565,10 +565,12 @@ jobs:
         trap 'rm -f "$tmp"' EXIT
         rm -f "$tmp"
         install -m 600 "$RUNNER_TEMP/enc/$CONFIG_FILE" "$tmp"
-        # The containers read the file through the docker group. The group is set
-        # before the group read bit, so no other group can read it in between.
-        if ! chgrp docker "$tmp"; then
-          echo "::error::Could not set group 'docker' on the config. The group must exist and the runner user must be a member of it (restart the runner service after adding it)"
+        # The .NET containers run as uid/gid 1654 (the 'app' user of the Microsoft
+        # images) and read the file through that group. The group is set before the
+        # group read bit, so no other group can read the file in between.
+        config_gid=1654
+        if ! chgrp "$config_gid" "$tmp"; then
+          echo "::error::Could not set group $config_gid on the config. The group must exist on the server and the runner user must be a member of it (restart the runner service after adding it)"
           exit 1
         fi
         chmod 640 "$tmp"
