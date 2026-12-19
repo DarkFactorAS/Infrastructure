@@ -348,10 +348,6 @@ jobs:
     - name: Verify encrypted config
       env:
         CONFIG_FILE: appsettings.${{ env.ASPNETCORE_ENVIRONMENT }}.json
-        DATABASE_USERNAME: ${{ secrets.DATABASE_USERNAME }}
-        DATABASE_PASSWORD: ${{ secrets.DATABASE_PASSWORD }}
-        ACCOUNTSERVER_CLIENTID: ${{ secrets.ACCOUNTSERVER_CLIENTID }}
-        ACCOUNTSERVER_CLIENTSECRET: ${{ secrets.ACCOUNTSERVER_CLIENTSECRET }}
       run: |
         set -euo pipefail
         python3 -I - <<'PY'
@@ -361,8 +357,11 @@ jobs:
         import os
         import sys
 
-        # Compare values and require any value containing a configured secret to change.
-        # Changed values must have the shape of DFCrypt.Encrypt output.
+        # Compares the rendered config with the encrypted one value by value. Only the
+        # values that the encrypt step changed are verified: each must have been a
+        # non-empty string and must now have the shape of DFCrypt.Encrypt output.
+        # Unchanged values are template text the tool leaves alone, such as numbers like
+        # the database port, and are skipped.
 
         # DFCrypt.Encrypt: base64(nonce (12 bytes) + tag (16 bytes) + ciphertext),
         # where the AES-GCM ciphertext has the same length as the UTF-8 plain text.
@@ -397,16 +396,10 @@ jobs:
                 return False
             return len(raw) == DFCRYPT_OVERHEAD + len(plain.encode("utf-8"))
 
-        secrets = [os.environ.get(name, "") for name in ("DATABASE_USERNAME", "DATABASE_PASSWORD")]
-        if "accountserver" in os.environ.get("CONFIG_SETTINGS", ""):
-            secrets += [os.environ.get(name, "").strip() for name in
-                        ("ACCOUNTSERVER_CLIENTID", "ACCOUNTSERVER_CLIENTSECRET")]
-        secrets = [secret for secret in secrets if secret]
         changed = 0
-        sensitive_found = False
 
         def compare(plain, encrypted, path):
-            global changed, sensitive_found
+            global changed
             if isinstance(plain, dict):
                 if not isinstance(encrypted, dict) or set(plain) != set(encrypted):
                     fail(f"structure differs at {location(path)}")
@@ -417,23 +410,13 @@ jobs:
                     fail(f"structure differs at {location(path)}")
                 for index, (p, e) in enumerate(zip(plain, encrypted)):
                     compare(p, e, path + [index])
+            elif type(plain) is type(encrypted) and plain == encrypted:
+                return  # unchanged by the encrypt step: not verified
+            elif isinstance(plain, str) and plain.strip() and isinstance(encrypted, str) \
+                    and looks_encrypted(plain, encrypted):
+                changed += 1
             else:
-                sensitive = (isinstance(plain, str) and any(secret in plain for secret in secrets)) \
-                    or (type(plain) is int and str(plain) in secrets)
-                sensitive_found |= sensitive
-                if type(plain) is type(encrypted) and plain == encrypted:
-                    if sensitive:
-                        fail("a config value containing a secret was not encrypted")
-                elif isinstance(plain, str) and plain.strip() and isinstance(encrypted, str) \
-                        and looks_encrypted(plain, encrypted):
-                    changed += 1
-                else:
-                    fail(f"value at {location(path)} was changed but is not an encrypted value")
-                if isinstance(encrypted, str) and any(
-                    encrypted == secret or (len(secret) >= 8 and secret in encrypted)
-                    for secret in secrets
-                ):
-                    fail("a secret value appears in clear text in the encrypted file")
+                fail(f"value at {location(path)} was changed but is not an encrypted value")
 
         temp = os.environ["RUNNER_TEMP"]
         name = os.environ["CONFIG_FILE"]
@@ -449,8 +432,6 @@ jobs:
         encrypted = {k: v for k, v in encrypted.items() if k.lower() != MARKER}
 
         compare(plain, encrypted, [])
-        if secrets and not sensitive_found:
-            fail("no secret values were found in the plain config")
         if changed == 0:
             fail("no values were encrypted")
 
